@@ -3,7 +3,7 @@
 import { useEffect } from 'react'
 import '../../styles/components/portal-theme.css'
 import { themeForRole } from '@/lib/portal-theme'
-import { useMe } from '@/lib/use-me'
+import { usePortals } from '@/lib/use-me'
 import PortalSwitcher from '@/components/ui/PortalSwitcher'
 import type { Role } from '@/lib/portals'
 
@@ -36,8 +36,8 @@ export function PortalIdentity({
   role, tone = 'dark', hrTopbar = false,
 }: { role: Role; tone?: 'dark' | 'light'; hrTopbar?: boolean }) {
   usePortalTitle(role)
-  const { me } = useMe()
-  const multi = (me?.portals?.length ?? 0) >= 2
+  const portals = usePortals()
+  const multi = (portals?.length ?? 0) >= 2
   const pill = <PortalName role={role} onDark={tone === 'dark'} />
 
   if (!multi) return pill

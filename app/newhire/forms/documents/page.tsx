@@ -4,7 +4,7 @@ import Image from 'next/image'
 import { useRouter } from 'next/navigation'
 import { useRef, useState, useEffect, useCallback } from 'react'
 import '../../../../styles/pages/form-pages.css'
-import { createClient } from '@/lib/supabase/client'
+import { uploadThroughServer } from '@/lib/upload-client'
 import type { NewhireDocument } from '@/types'
 import { requiredDocumentSlots } from '@/lib/required-documents'
 import { computeDocumentsItem } from '@/lib/hire-status'
@@ -330,7 +330,6 @@ export default function DocumentsPage() {
 
   const [documents, setDocuments]           = useState<NewhireDocument[]>([])
   const [userName, setUserName]             = useState('')
-  const [userId, setUserId]                 = useState('')
   const [officeLocation, setOfficeLocation] = useState<string | null>(null)
   const [loading, setLoading]               = useState(true)
   const [noInsurance, setNoInsurance]       = useState(false)
@@ -363,22 +362,18 @@ export default function DocumentsPage() {
 
   useEffect(() => {
     async function init() {
-      const supabase = createClient()
-      const { data: { user } } = await supabase.auth.getUser()
-      if (!user) { router.push('/login'); return }
-      setUserId(user.id)
-
-      const [{ data: profile }, docsRes, statusRes] = await Promise.all([
-        supabase.from('profiles').select('full_name, preferred_name, office_location').eq('id', user.id).single(),
+      // Everything through the server: the name from /api/me, the documents and office from
+      // GET /api/forms/documents, what is sent from /api/newhire/status
+      const meRes = await fetch('/api/me', { cache: 'no-store' })
+      if (meRes.status === 401) { router.push('/login'); return }
+      const [me, docsRes, statusRes] = await Promise.all([
+        meRes.ok ? meRes.json() : null,
         fetch('/api/forms/documents').then(r => r.ok ? r.json() : { documents: [] }),
         fetch('/api/newhire/status', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null),
       ])
       setAllSent(statusRes?.submission?.complete === true)
-
-      if (profile) {
-        setUserName(profile.preferred_name ?? profile.full_name ?? '')
-        setOfficeLocation(profile.office_location ?? null)
-      }
+      if (me?.fullName) setUserName(me.fullName)
+      setOfficeLocation(typeof docsRes.office_location === 'string' ? docsRes.office_location : null)
       setDocuments(docsRes.documents ?? [])
       setCompanyVehicle(docsRes.company_vehicle === true)
       setLoading(false)
@@ -388,14 +383,11 @@ export default function DocumentsPage() {
 
   async function handleUpload(docType: string, docLabel: string) {
     const state = uploadStates[docType]
-    if (!state?.file || !userId) return
+    if (!state?.file) return
     updateUpload(docType, { uploading: true, error: '' })
     try {
-      const supabase = createClient()
-      const ext = state.file.name.split('.').pop() ?? 'bin'
-      const filePath = `${userId}/${docType}/${Date.now()}.${ext}`
-      const { error: uploadErr } = await supabase.storage.from('newhire-documents').upload(filePath, state.file)
-      if (uploadErr) throw new Error(uploadErr.message)
+      // A: the server issues a signed URL for a path it picks; B: the file goes to it
+      const uploaded = await uploadThroughServer('document', docType, state.file)
 
       const res = await fetch('/api/forms/documents', {
         method: 'POST',
@@ -403,9 +395,9 @@ export default function DocumentsPage() {
         body: JSON.stringify({
           document_type:  docType,
           document_label: docLabel,
-          file_path:      filePath,
+          file_path:      uploaded.path,
+          upload_ticket:  uploaded.ticket,
           file_name:      state.file.name,
-          file_size:      state.file.size,
           expiry_date:    state.expiryDate || null,
         }),
       })
@@ -425,14 +417,10 @@ export default function DocumentsPage() {
   }
 
   async function handleMultiUpload(docType: string, formState: MultiForm, setForm: React.Dispatch<React.SetStateAction<MultiForm>>) {
-    if (!formState.file || !formState.label || !userId) return
+    if (!formState.file || !formState.label) return
     setForm(f => ({ ...f, uploading: true, error: '' }))
     try {
-      const supabase = createClient()
-      const ext = formState.file.name.split('.').pop() ?? 'bin'
-      const filePath = `${userId}/${docType}/${Date.now()}.${ext}`
-      const { error: uploadErr } = await supabase.storage.from('newhire-documents').upload(filePath, formState.file)
-      if (uploadErr) throw new Error(uploadErr.message)
+      const uploaded = await uploadThroughServer('document', docType, formState.file)
 
       const res = await fetch('/api/forms/documents', {
         method: 'POST',
@@ -440,9 +428,9 @@ export default function DocumentsPage() {
         body: JSON.stringify({
           document_type:  docType,
           document_label: formState.label,
-          file_path:      filePath,
+          file_path:      uploaded.path,
+          upload_ticket:  uploaded.ticket,
           file_name:      formState.file.name,
-          file_size:      formState.file.size,
           expiry_date:    formState.expiry || null,
         }),
       })

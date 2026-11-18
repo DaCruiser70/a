@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
-import { useMe } from '@/lib/use-me'
+import { usePortals } from '@/lib/use-me'
 import { portalForPath } from '@/lib/portals'
 import { themeForHref } from '@/lib/portal-theme'
 import PortalIcon from '@/components/ui/PortalIcon'
@@ -18,7 +18,7 @@ import '../../styles/components/portal-switcher.css'
 //                        (tone="dark" on coloured headers, tone="light" on white ones)
 //   variant="sidebar"    a "Portals" group of compact rows for the HR sidebar
 //
-// Renders nothing for single-portal accounts (and while loading, or if /api/me fails).
+// Renders nothing for single-portal accounts (and while loading, or if /api/me/portals fails).
 export default function PortalSwitcher({
   variant = 'segmented', tone = 'dark', className = '',
 }: {
@@ -26,11 +26,11 @@ export default function PortalSwitcher({
   tone?:      'dark' | 'light'
   className?: string
 }) {
-  const { me } = useMe()
+  const mine = usePortals()
   const pathname = usePathname()
   const navRef = useRef<HTMLElement>(null)
 
-  const portals = (me?.portals ?? [])
+  const portals = (mine ?? [])
     .map(p => ({ ...p, theme: themeForHref(p.href) }))
     .filter((p): p is typeof p & { theme: NonNullable<typeof p.theme> } => !!p.theme)
   const currentRole = portalForPath(pathname)?.role ?? null

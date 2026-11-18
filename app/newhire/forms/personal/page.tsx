@@ -4,7 +4,6 @@ import Image from 'next/image'
 import { useRouter } from 'next/navigation'
 import { useState, useEffect } from 'react'
 import '../../../../styles/pages/form-pages.css'
-import { createClient } from '@/lib/supabase/client'
 import { FORMS_HOME, COMPLETE_PAGE } from '@/lib/routes'
 import {
   PROVINCES, EMERGENCY_RELATIONSHIPS, PHONE_CHOICES, PHONE_CHOICE_LABELS, WORK_PHONE_PLATFORMS,
@@ -69,16 +68,14 @@ export default function PersonalInfoForm() {
   const [userName, setUserName]     = useState('')
 
   useEffect(() => {
-    const supabase = createClient()
-    supabase.auth.getUser().then(async ({ data: { user } }) => {
-      if (!user) return
-      // personal_info is encrypted at rest — read it through the API, never directly from the browser
-      const [personalRes, { data: profile }, sourcesRes] = await Promise.all([
+    ;(async () => {
+      // Everything through the server: the form (encrypted at rest), the name (/api/me), flag sources
+      const [personalRes, me, sourcesRes] = await Promise.all([
         fetch('/api/forms/personal').then(r => r.ok ? r.json() : null).catch(() => null),
-        supabase.from('profiles').select('full_name').eq('id', user.id).single(),
+        fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null),
         fetch('/api/newhire/flag-sources').then(r => r.ok ? r.json() : null).catch(() => null),
       ])
-      if (profile?.full_name) setUserName(profile.full_name)
+      if (me?.fullName) setUserName(me.fullName)
       if (sourcesRes?.sources?.personal) setFlagSource(sourcesRes.sources.personal)
       const data = personalRes?.existing
       if (!data) return
@@ -101,7 +98,7 @@ export default function PersonalInfoForm() {
       setPersonalPhone(formatPhoneInput(data.personalPhone ?? ''))
       setFormStatus(data.formStatus ?? '')
       setFlagReason(data.flagReason ?? null)
-    }).catch(() => {})
+    })().catch(() => {})
   }, [])
 
   // Phone fields arrive already formatted by PhoneInput

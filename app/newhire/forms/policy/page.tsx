@@ -4,7 +4,6 @@ import Image from 'next/image'
 import { useRouter } from 'next/navigation'
 import { useState, useEffect } from 'react'
 import '../../../../styles/pages/form-pages.css'
-import { createClient } from '@/lib/supabase/client'
 import { FORMS_HOME, COMPLETE_PAGE } from '@/lib/routes'
 import { stepLabel } from '@/lib/form-order'
 import { FIELD_LIMITS } from '@/lib/field-limits'
@@ -52,26 +51,23 @@ export default function PolicyForm() {
   const today = new Date().toLocaleDateString('en-CA', { year: 'numeric', month: 'long', day: 'numeric' })
 
   useEffect(() => {
-    const supabase = createClient()
-    supabase.auth.getUser().then(async ({ data: { user } }) => {
-      if (!user) return
-      const [{ data }, { data: profile }, sourcesRes] = await Promise.all([
-        supabase
-          .from('policy_acknowledgements')
-          .select('signature,form_status,flag_reason')
-          .eq('user_id', user.id)
-          .maybeSingle(),
-        supabase.from('profiles').select('full_name').eq('id', user.id).single(),
+    ;(async () => {
+      // Everything through the server: the hire's own policy state (GET /api/forms/policy, including
+      // a flag and HR's comment), the name (/api/me) and who flagged it
+      const [policyRes, me, sourcesRes] = await Promise.all([
+        fetch('/api/forms/policy', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null),
         fetch('/api/newhire/flag-sources').then(r => r.ok ? r.json() : null).catch(() => null),
       ])
-      if (profile?.full_name) setUserName(profile.full_name)
+      if (me?.fullName) setUserName(me.fullName)
       if (sourcesRes?.sources?.policy) setFlagSource(sourcesRes.sources.policy)
+      const data = policyRes?.existing as { signature?: string; formStatus?: string; flagReason?: string | null } | null | undefined
       if (!data) return
       setSignature(data.signature ?? '')
       setAgreed(true)
-      setFormStatus(data.form_status ?? '')
-      setFlagReason(data.flag_reason ?? null)
-    }).catch(() => {})
+      setFormStatus(data.formStatus ?? '')
+      setFlagReason(data.flagReason ?? null)
+    })().catch(() => {})
   }, [])
 
   const canSubmit = agreed && signature.trim().length > 2

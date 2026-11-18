@@ -9,7 +9,12 @@
 // Prints pass/fail lines and a count only. Exit code 1 on any failure. Temporary hires are removed.
 
 import { readFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { buildUploadPath, parseIssuedPath, validSlot, allowedTypes, VOID_CHEQUE_BUCKET as UPLOAD_VOID_BUCKET } from '../lib/uploads'
+import { makeUploadTicket, checkUploadTicket } from '../lib/uploads-server'
+import { VOID_CHEQUE_BUCKET } from '../lib/void-cheque'
+import { signOtpSession, OTP_SESSION_COOKIE } from '../lib/otp-session'
 import { createServiceClient } from '../lib/supabase/server'
 import {
   ONBOARDING_ITEMS, ONBOARDING_ITEM_COUNT, stepOf, stepLabel, inOnboardingOrder, isOnboardingItem,
@@ -335,10 +340,218 @@ async function testBodySize() {
   check('small JSON accepted', good.ok && (good.data as { a: number }).a === 1)
 }
 
+// ── Uploads: the server picks the path; tickets prove it issued that path to that user ──
+
+const UID_A = '11111111-1111-4111-8111-111111111111'
+const UID_B = '22222222-2222-4222-8222-222222222222'
+const RID   = '33333333-3333-4333-8333-333333333333'
+
+function testUploadPaths() {
+  const doc = buildUploadPath('document', 'td1_federal', UID_A, RID, 'pdf')
+  check('upload path: documents go to the user\'s own folder with a random id', doc === `${UID_A}/td1_federal/${RID}.pdf` && parseIssuedPath('document', 'td1_federal', UID_A, doc) === 'pdf')
+  check('upload path: void cheque and clearance shapes', parseIssuedPath('void_cheque', 'void_cheque', UID_A, buildUploadPath('void_cheque', 'void_cheque', UID_A, RID, 'png')) === 'png'
+    && parseIssuedPath('clearance', 'rcmp', UID_A, buildUploadPath('clearance', 'rcmp', UID_A, RID, 'xlsx')) === 'xlsx')
+  for (const [why, path] of [
+    ['another user\'s folder', `${UID_B}/td1_federal/${RID}.pdf`],
+    ['dot-dot', `${UID_A}/../${UID_B}/td1_federal/${RID}.pdf`],
+    ['an extra folder', `${UID_A}/td1_federal/x/${RID}.pdf`],
+    ['another slot', `${UID_A}/td1_provincial/${RID}.pdf`],
+    ['a non-random name', `${UID_A}/td1_federal/1700000000000.pdf`],
+    ['a disallowed extension', `${UID_A}/td1_federal/${RID}.exe`],
+    ['a leading slash', `/${UID_A}/td1_federal/${RID}.pdf`],
+    ['a backslash', `${UID_A}\\td1_federal\\${RID}.pdf`],
+  ]) check(`upload path refused: ${why}`, parseIssuedPath('document', 'td1_federal', UID_A, path) === null)
+  check('upload slots: only known ones', validSlot('document', 'td1_federal') && !validSlot('document', 'resume') && validSlot('clearance', 'rcmp') && !validSlot('void_cheque', 'td1_federal'))
+  check('upload types: documents PDF/JPG/PNG only, RCMP xlsx or PDF', !!allowedTypes('document', 'td1_federal').png && !allowedTypes('document', 'td1_federal').exe && !!allowedTypes('clearance', 'rcmp').xlsx && !allowedTypes('clearance', 'rcmp').png)
+  check('upload bucket name matches lib/void-cheque.ts', UPLOAD_VOID_BUCKET === VOID_CHEQUE_BUCKET)
+}
+
+async function testUploadTickets() {
+  if (!process.env.AUTH_SIGNING_SECRET) { console.log('INFO  upload ticket checks skipped (run with --env-file=.env.local)'); return }
+  const path = buildUploadPath('document', 'td1_federal', UID_A, RID, 'pdf')
+  const ticket = await makeUploadTicket(UID_A, 'document', 'td1_federal', path)
+  check('ticket: accepted for the user, purpose, slot and path it was issued for', await checkUploadTicket(UID_A, 'document', 'td1_federal', path, ticket))
+  check('ticket: another user refused', !(await checkUploadTicket(UID_B, 'document', 'td1_federal', path, ticket)))
+  check('ticket: another slot refused', !(await checkUploadTicket(UID_A, 'document', 'td1_provincial', path, ticket)))
+  check('ticket: another path refused', !(await checkUploadTicket(UID_A, 'document', 'td1_federal', buildUploadPath('document', 'td1_federal', UID_A, '44444444-4444-4444-8444-444444444444', 'pdf'), ticket)))
+  check('ticket: tampered refused', !(await checkUploadTicket(UID_A, 'document', 'td1_federal', path, ticket.slice(0, -1) + (ticket.endsWith('0') ? '1' : '0'))))
+  const old = await makeUploadTicket(UID_A, 'document', 'td1_federal', path, Date.now() - 3 * 3600 * 1000)
+  check('ticket: expired refused', !(await checkUploadTicket(UID_A, 'document', 'td1_federal', path, old)))
+  check('ticket: missing refused', !(await checkUploadTicket(UID_A, 'document', 'td1_federal', path, undefined)))
+}
+
+// ── Against the running app: /api/me, /api/forms/policy, upload request and confirm ──
+
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n')
+
+async function testServerReadsAndUploads() {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.AUTH_SIGNING_SECRET) {
+    console.log('INFO  server read and upload checks skipped (run with --env-file=.env.local)')
+    return
+  }
+  const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+    console.log('INFO  the app is not running: server read and upload checks skipped (start it and run again)')
+    return
+  }
+
+  const admin = createServiceClient()
+  const runId = randomBytes(5).toString('hex')
+  type TempUser = { id: string; cookie: string; client: SupabaseClient }
+  const users: TempUser[] = []
+  const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+
+  async function makeUser(role: 'newhire' | 'stakeholder', label: string, fullName: string) {
+    const email = `selftest-upl-${label}-${runId}@example.com`
+    const password = randomBytes(24).toString('base64url')
+    const { data: u, error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { role, roles: [role] }, user_metadata: { full_name: fullName },
+    })
+    if (error || !u.user) throw new Error('could not create a temporary account')
+    await admin.from('profiles').update({ role, roles: [role], full_name: fullName }).eq('id', u.user.id)
+    const client = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { data: signedIn } = await client.auth.signInWithPassword({ email, password })
+    if (!signedIn.session) throw new Error('could not sign in a temporary account')
+    const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+    const chunks = value.match(/.{1,3180}/g) ?? []
+    const parts = chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)
+    if (role !== 'newhire') parts.push(`${OTP_SESSION_COOKIE}=${await signOtpSession(u.user.id)}`)
+    const user: TempUser = { id: u.user.id, cookie: parts.join('; '), client: client as unknown as SupabaseClient }
+    users.push(user)
+    return user
+  }
+
+  const get  = (path: string, cookie?: string) => fetch(`${base}${path}`, { headers: cookie ? { Cookie: cookie } : {} })
+  const post = (path: string, body: unknown, cookie?: string) => fetch(`${base}${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body),
+  })
+  const requestUpload = (cookie: string | undefined, over: Record<string, unknown> = {}) => post('/api/forms/uploads', {
+    purpose: 'document', slot: 'td1_federal', fileName: 'td1.pdf', size: PDF.length, contentType: 'application/pdf', ...over,
+  }, cookie)
+  const putFile = (url: string, bytes: Buffer, type = 'application/pdf') => fetch(url, {
+    method: 'PUT', headers: { 'content-type': type, 'x-upsert': 'false', apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY! }, body: new Blob([new Uint8Array(bytes)], { type }),
+  })
+  const confirm = (cookie: string, slot: string, path: string, ticket: string) => post('/api/forms/documents', {
+    document_type: slot, document_label: slot, file_path: path, upload_ticket: ticket, file_name: `${slot}.pdf`, expiry_date: null,
+  }, cookie)
+
+  try {
+    const hireA = await makeUser('newhire', 'a', 'Selftest Hirea Upload')
+    const hireB = await makeUser('newhire', 'b', 'Selftest Hireb Upload')
+    const stake = await makeUser('stakeholder', 's', 'Selftest Stake Upload')
+
+    // /api/me
+    check('/api/me: no session → 401', (await get('/api/me')).status === 401)
+    const meRes = await get('/api/me', hireA.cookie)
+    const me = await meRes.json().catch(() => ({}))
+    check('/api/me: own names only (firstName, fullName; no email, no roles)', meRes.status === 200
+      && Object.keys(me).sort().join(',') === 'firstName,fullName' && me.fullName === 'Selftest Hirea Upload' && me.firstName === 'Selftest')
+    const meB = await (await get('/api/me', hireB.cookie)).json().catch(() => ({}))
+    check('/api/me: each user sees only their own name', meB.fullName === 'Selftest Hireb Upload')
+
+    // /api/forms/policy
+    check('/api/forms/policy: no session → 401', (await get('/api/forms/policy')).status === 401)
+    check('/api/forms/policy: wrong role → 403', (await get('/api/forms/policy', stake.cookie)).status === 403)
+    await admin.from('policy_acknowledgements').upsert({
+      user_id: hireA.id, signature: 'Selftest Hirea Upload', agreed_at: new Date().toISOString(),
+      form_status: 'flagged', flag_reason: 'Please sign with your full legal name', submitted_at: new Date().toISOString(),
+    }, { onConflict: 'user_id' })
+    const polA = await (await get('/api/forms/policy', hireA.cookie)).json().catch(() => ({}))
+    check('/api/forms/policy: own flagged state with HR\'s comment', polA.existing?.formStatus === 'flagged' && polA.existing?.flagReason === 'Please sign with your full legal name')
+    const polB = await (await get('/api/forms/policy', hireB.cookie)).json().catch(() => ({}))
+    check('/api/forms/policy: another hire does not see it', polB.existing === null)
+
+    // Upload request refusals
+    check('upload request: no session → 401', (await requestUpload(undefined)).status === 401)
+    check('upload request: wrong role → 403', (await requestUpload(stake.cookie)).status === 403)
+    check('upload request: bad type refused', (await requestUpload(hireA.cookie, { fileName: 'tool.exe', contentType: 'application/x-msdownload' })).status === 400)
+    check('upload request: type not matching the extension refused', (await requestUpload(hireA.cookie, { fileName: 'td1.pdf', contentType: 'image/png' })).status === 400)
+    check('upload request: over 10 MB refused', (await requestUpload(hireA.cookie, { size: 10 * 1024 * 1024 + 1 })).status === 400)
+    check('upload request: unknown slot refused', (await requestUpload(hireA.cookie, { slot: 'resume' })).status === 400)
+    check('upload request: extra fields refused (no client path)', (await requestUpload(hireA.cookie, { path: `${hireB.id}/x.pdf` })).status === 400)
+
+    // A real upload: request, PUT, confirm
+    async function uploadDoc(user: typeof hireA, slot: string) {
+      const issued = await (await requestUpload(user.cookie, { slot, fileName: `${slot}.pdf` })).json()
+      const put = await putFile(issued.url, PDF)
+      return { issued, put, confirmed: await confirm(user.cookie, slot, issued.path, issued.ticket) }
+    }
+    const first = await uploadDoc(hireA, 'td1_federal')
+    check('upload: the server picked a path in the hire\'s own folder', typeof first.issued.path === 'string' && first.issued.path.startsWith(`${hireA.id}/td1_federal/`))
+    check('upload: file stored and confirmed', first.put.ok && first.confirmed.status === 200)
+
+    // Another hire's file: cannot be confirmed as theirs, read, or overwritten
+    check('confirm: a path issued to another hire is refused', (await confirm(hireB.cookie, 'td1_federal', first.issued.path, first.issued.ticket)).status === 400)
+    const overwrite = await putFile(first.issued.url, PDF)
+    check('upload: the same signed URL cannot overwrite the stored file', !overwrite.ok)
+    const read = await hireB.client.storage.from('newhire-documents').download(first.issued.path)
+    check('storage: another hire cannot read the file directly', !!read.error || !read.data)
+    const sneak = await hireB.client.storage.from('newhire-documents').upload(`${hireA.id}/td1_federal/${randomUUID()}.pdf`, new Blob([PDF], { type: 'application/pdf' }))
+    check('storage: another hire cannot write into the hire\'s folder', !!sneak.error)
+
+    // Confirm refuses a missing object and a forged ticket
+    const unused = await (await requestUpload(hireA.cookie, { slot: 'td1_provincial', fileName: 'p.pdf' })).json()
+    const missing = await confirm(hireA.cookie, 'td1_provincial', unused.path, unused.ticket)
+    check('confirm: issued path with nothing uploaded is refused', missing.status === 400)
+    check('confirm: a made-up path and ticket are refused', (await confirm(hireA.cookie, 'td1_provincial', `${hireA.id}/td1_provincial/${randomUUID()}.pdf`, `9999999999.${'0'.repeat(64)}`)).status === 400)
+
+    // Completion: Documents is ONE item and counts only when every required slot is stored
+    const sentBefore = (await (await get('/api/newhire/status', hireA.cookie)).json()).submission?.sent
+    await uploadDoc(hireA, 'td1_provincial')
+    const sentTwo = (await (await get('/api/newhire/status', hireA.cookie)).json()).submission?.sent
+    const last = await uploadDoc(hireA, 'drivers_license')
+    const statusAll = await (await get('/api/newhire/status', hireA.cookie)).json()
+    check('completion: two of three required documents do not count', sentBefore === sentTwo)
+    check('completion: all three count as ONE item', last.confirmed.status === 200 && statusAll.submission?.sent === sentTwo + 1 && statusAll.documentsStatus !== 'pending')
+
+    // Void cheque: request, upload, confirm through the banking save; a forged ticket is refused
+    const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+    const cheque = await (await requestUpload(hireA.cookie, { purpose: 'void_cheque', slot: 'void_cheque', fileName: 'cheque.png', size: PNG.length, contentType: 'image/png' })).json()
+    const chequePut = await putFile(cheque.url, PNG, 'image/png')
+    const bankBody = (ticket: string) => ({
+      bankName: 'Royal Bank of Canada (RBC)', accountType: 'Chequing', institutionNumber: '003', transitNumber: '12345',
+      accountNumber: '1234567', voidChequePath: cheque.path, voidChequeTicket: ticket, voidChequeName: 'cheque.png',
+    })
+    check('void cheque: a forged ticket is refused', (await post('/api/forms/banking', bankBody(`9999999999.${'0'.repeat(64)}`), hireA.cookie)).status === 400)
+    check('void cheque: uploaded and confirmed by the banking save', chequePut.ok && (await post('/api/forms/banking', bankBody(cheque.ticket), hireA.cookie)).status === 200)
+    const { data: bank } = await admin.from('banking_info').select('void_cheque_path, void_cheque_size').eq('user_id', hireA.id).maybeSingle()
+    check('void cheque: the stored path is the issued one, size from storage', bank?.void_cheque_path === cheque.path && bank?.void_cheque_size === PNG.length)
+
+    // Rate limit: the void cheque allows 20 requests per 15 minutes
+    let limited = 0
+    for (let i = 0; i < 21; i++) {
+      const r = await requestUpload(hireB.cookie, { purpose: 'void_cheque', slot: 'void_cheque', fileName: 'c.png', contentType: 'image/png' })
+      if (r.status === 429) limited++
+    }
+    check('upload request: too many requests → 429', limited >= 1)
+  } catch {
+    check('server read and upload checks ran to the end', false)
+  } finally {
+    for (const u of users) {
+      // Files first (their folders), then the accounts (which cascade their rows)
+      for (const bucket of ['newhire-documents', 'void-cheques', 'clearance-files']) {
+        const { data: top } = await admin.storage.from(bucket).list(u.id, { limit: 1000 })
+        const paths: string[] = []
+        for (const o of top ?? []) {
+          if (o.id) { paths.push(`${u.id}/${o.name}`); continue }
+          const { data: inner } = await admin.storage.from(bucket).list(`${u.id}/${o.name}`, { limit: 1000 })
+          for (const f of inner ?? []) paths.push(`${u.id}/${o.name}/${f.name}`)
+        }
+        if (paths.length) await admin.storage.from(bucket).remove(paths)
+      }
+      await admin.auth.admin.deleteUser(u.id)
+    }
+    console.log(`(temporary accounts removed: ${users.length})`)
+  }
+}
+
 async function main() {
   await testDocumentsCompletion()
   testFormOrder()
   await testCompletionOrders()
+  testUploadPaths()
+  await testUploadTickets()
+  await testServerReadsAndUploads()
   testNames()
   testText()
   testEmail()

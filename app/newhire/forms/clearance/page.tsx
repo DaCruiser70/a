@@ -6,12 +6,12 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import '../../../../styles/pages/form-pages.css'
 import '../../../../styles/pages/clearance.css'
-import { createClient } from '@/lib/supabase/client'
+import { uploadThroughServer, type UploadedFile } from '@/lib/upload-client'
 import { useMe } from '@/lib/use-me'
 import { FORMS_HOME } from '@/lib/routes'
 import {
-  CLEARANCE_FILES_BUCKET, CLEARANCE_FILE_TYPES, CLEARANCE_MAX_BYTES,
-  clearancePath, fileExt, formatDcn, isValidDcn, normalizeDcn, type ClearanceKind,
+  CLEARANCE_FILE_TYPES, CLEARANCE_MAX_BYTES,
+  fileExt, formatDcn, isValidDcn, normalizeDcn, type ClearanceKind,
 } from '@/lib/clearance'
 import { FIELD_LIMITS } from '@/lib/field-limits'
 import type { DocStatus, FormStatus } from '@/types'
@@ -256,16 +256,14 @@ export default function ClearanceForm() {
     return errors
   }
 
-  async function upload(kind: ClearanceKind, file: File): Promise<string | null> {
-    const ext = fileExt(file.name)
-    const contentType = CLEARANCE_FILE_TYPES[kind][ext]
-    const supabase = createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user || !contentType) return null
-    const path = clearancePath(user.id, kind, ext)
-    // Into the hire's own folder only; the server re-checks the path, type, size and signature
-    const { error } = await supabase.storage.from(CLEARANCE_FILES_BUCKET).upload(path, file, { upsert: true, contentType })
-    return error ? null : path
+  // The server issues a signed URL for a path it picks; the file goes to it; the save confirms it
+  // (ticket, type, size and first bytes). Null on any failure.
+  async function upload(kind: ClearanceKind, file: File): Promise<UploadedFile | null> {
+    try {
+      return await uploadThroughServer('clearance', kind, file)
+    } catch {
+      return null
+    }
   }
 
   async function handleSubmit(e: React.SyntheticEvent<HTMLFormElement>) {
@@ -278,16 +276,18 @@ export default function ClearanceForm() {
 
     setSaving(true)
     try {
-      let fingerprintPath: string | null = null
-      let rcmpPath: string | null = null
+      let fingerprintUpload: UploadedFile | null = null
+      let rcmpUpload: UploadedFile | null = null
       if (data.fingerprint && fingerprint.file) {
-        fingerprintPath = await upload('fingerprint', fingerprint.file)
-        if (!fingerprintPath) { setSaveError('Failed to upload the fingerprint form. Please try again.'); return }
+        fingerprintUpload = await upload('fingerprint', fingerprint.file)
+        if (!fingerprintUpload) { setSaveError('Failed to upload the fingerprint form. Please try again.'); return }
       }
       if (rcmp.file) {
-        rcmpPath = await upload('rcmp', rcmp.file)
-        if (!rcmpPath) { setSaveError('Failed to upload the RCMP form. Please try again.'); return }
+        rcmpUpload = await upload('rcmp', rcmp.file)
+        if (!rcmpUpload) { setSaveError('Failed to upload the RCMP form. Please try again.'); return }
       }
+      const fingerprintPath = fingerprintUpload?.path ?? null
+      const rcmpPath        = rcmpUpload?.path ?? null
 
       const res = await fetch('/api/forms/clearance', {
         method: 'POST',
@@ -297,9 +297,11 @@ export default function ClearanceForm() {
           placeOfBirth:      placeOfBirth.trim(),
           dcn:               data.fingerprint ? dcn : '',
           fingerprintPath,
+          fingerprintTicket: fingerprintUpload?.ticket ?? null,
           fingerprintName:   fingerprint.file && fingerprintPath ? fingerprint.file.name : undefined,
           removeFingerprint: data.fingerprint && !fingerprintPath && fingerprint.removeOnFile,
           rcmpPath,
+          rcmpTicket:        rcmpUpload?.ticket ?? null,
           rcmpName:          rcmp.file && rcmpPath ? rcmp.file.name : undefined,
           removeRcmp:        !rcmpPath && rcmp.removeOnFile,
         }),

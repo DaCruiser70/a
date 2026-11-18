@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
+import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { afterHireFormSaved } from '@/lib/submission-server'
 import { recomputeProfileStatus } from '@/lib/hire-status'
 import { z } from 'zod'
@@ -54,10 +55,20 @@ export async function POST(request: Request) {
   return NextResponse.json({ ok: true, complete, justCompleted })
 }
 
+// The signed-in hire's own policy state, for pre-filling the page: the signature, the status and, when
+// HR or payroll flagged it, their comment. Own row only (the session's user id).
 export async function GET() {
   const auth = await requireRole('newhire')
   if (auth instanceof NextResponse) return auth
   const { user } = auth
+
+  const limit = await rateLimit(await rateLimitKey('forms:policy-read', user.id), 120, 5 * 60)
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many requests. Please wait a moment.' },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } },
+    )
+  }
 
   const admin = createServiceClient()
   const { data } = await admin
@@ -66,9 +77,9 @@ export async function GET() {
     .eq('user_id', user.id)
     .maybeSingle()
 
-  if (!data) return NextResponse.json({ existing: null })
+  if (!data) return NextResponse.json({ existing: null }, { headers: { 'Cache-Control': 'no-store' } })
 
   return NextResponse.json({
     existing: { signature: data.signature, formStatus: data.form_status, flagReason: data.flag_reason ?? null },
-  })
+  }, { headers: { 'Cache-Control': 'no-store' } })
 }

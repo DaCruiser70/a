@@ -3,9 +3,10 @@ import type { Database, DocStatus, ClearanceInfo } from '@/types'
 import { encrypt, decrypt, isEncrypted } from '@/lib/encrypt'
 import { esc } from '@/lib/safe-html'
 import { loadProjectBlock } from '@/lib/pm-server'
+import { verifyStoredUpload } from '@/lib/uploads-server'
 import {
-  getClearanceRequirements, clearancePath, CLEARANCE_FILE_TYPES, CLEARANCE_FILES_BUCKET, packageLocked,
-  CLEARANCE_MAX_BYTES, CLEARANCE_ID_DOC_TYPES, type ClearanceKind, type ClearanceRequirements,
+  getClearanceRequirements, packageLocked,
+  CLEARANCE_ID_DOC_TYPES, type ClearanceKind, type ClearanceRequirements,
 } from '@/lib/clearance'
 
 // Server-only clearance helpers. Never import from client code.
@@ -150,38 +151,13 @@ export function clearanceDownloadName(prefix: string, legalName: string | null, 
 
 // ── Upload checks ────────────────────────────────────────────────────────────
 
-const SIGNATURES: Record<string, number[][]> = {
-  pdf:  [[0x25, 0x50, 0x44, 0x46]],                 // %PDF
-  png:  [[0x89, 0x50, 0x4e, 0x47]],                 // \x89PNG
-  jpg:  [[0xff, 0xd8, 0xff]],
-  jpeg: [[0xff, 0xd8, 0xff]],
-  xlsx: [[0x50, 0x4b, 0x03, 0x04]],                 // PK.. (zip)
-}
-
 export type VerifiedUpload = { ok: true; ext: string } | { ok: false }
 
-// The client says which path it uploaded to. It must be exactly {userId}/{kind}.{ext} with an
-// allowed extension for that kind; the object must exist, be at most 10 MB, carry the matching
-// content type and start with the expected file signature. A failing upload is removed.
+// A clearance file must be at a path the server issued to this hire (lib/uploads.ts) and pass the shared
+// stored-file check (size, type, first bytes); anything else is removed and refused
 export async function verifyClearanceUpload(admin: Admin, userId: string, kind: ClearanceKind, path: string): Promise<VerifiedUpload> {
-  const allowed = CLEARANCE_FILE_TYPES[kind]
-  const ext = Object.keys(allowed).find(e => path === clearancePath(userId, kind, e))
-  if (!ext) return { ok: false }
-
-  const bucket = admin.storage.from(CLEARANCE_FILES_BUCKET)
-  const { data: blob, error } = await bucket.download(path)
-  if (error || !blob) return { ok: false }
-
-  const contentType = (blob.type || '').split(';')[0].trim().toLowerCase()
-  const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer())
-  const signatureOk = (SIGNATURES[ext] ?? []).some(sig => sig.every((byte, i) => head[i] === byte))
-
-  if (blob.size === 0 || blob.size > CLEARANCE_MAX_BYTES || contentType !== allowed[ext] || !signatureOk) {
-    const { error: removeError } = await bucket.remove([path])
-    if (removeError) console.error('clearance: failed to remove a rejected upload')
-    return { ok: false }
-  }
-  return { ok: true, ext }
+  const check = await verifyStoredUpload(admin, userId, 'clearance', kind, path)
+  return check.ok ? { ok: true, ext: check.ext } : { ok: false }
 }
 
 // Display name for an uploaded file: control characters stripped, capped at 150

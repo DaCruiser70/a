@@ -14,6 +14,7 @@ import {
 } from '@/lib/clearance-server'
 import type { Database } from '@/types'
 import { FIELD_LIMITS } from '@/lib/field-limits'
+import { checkUploadTicket } from '@/lib/uploads-server'
 import { zName, zText, firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST } from '@/lib/field-validation'
 
 type ClearanceUpsert = Database['public']['Tables']['clearance_info']['Insert']
@@ -30,9 +31,11 @@ const BodySchema = z.strictObject({
   placeOfBirth:      zText('Place of birth', FIELD_LIMITS.placeOfBirth),
   dcn:               z.string().max(40).optional().default(''),
   fingerprintPath:   pathField,
+  fingerprintTicket: pathField,
   fingerprintName:   nameField,
   removeFingerprint: z.boolean().optional().default(false),
   rcmpPath:          pathField,
+  rcmpTicket:        pathField,
   rcmpName:          nameField,
   removeRcmp:        z.boolean().optional().default(false),
 })
@@ -130,8 +133,10 @@ export async function POST(request: Request) {
 
   // Each file: a new upload (validated), keep what is on file, or remove it at this resubmit
   type FileResult = { path: string | null; name: string | null; changed: boolean }
-  async function resolveFile(kind: ClearanceKind, newPath: string | null | undefined, newName: string | undefined, remove: boolean, oldPath: string | null): Promise<FileResult | 'invalid'> {
+  async function resolveFile(kind: ClearanceKind, newPath: string | null | undefined, ticket: string | null | undefined, newName: string | undefined, remove: boolean, oldPath: string | null): Promise<FileResult | 'invalid'> {
     if (newPath) {
+      // Issued by this server to this hire for this kind (POST /api/forms/uploads), then checked in storage
+      if (!(await checkUploadTicket(user.id, 'clearance', kind, newPath, ticket))) return 'invalid'
       const check = await verifyClearanceUpload(admin, user.id, kind, newPath)
       if (!check.ok) return 'invalid'
       return { path: newPath, name: cleanClearanceFileName(newName, `${kind}.${check.ext}`), changed: true }
@@ -141,9 +146,9 @@ export async function POST(request: Request) {
   }
 
   const fingerprint = req.fingerprint
-    ? await resolveFile('fingerprint', body.fingerprintPath, body.fingerprintName, body.removeFingerprint, existing?.fingerprint_path ?? null)
+    ? await resolveFile('fingerprint', body.fingerprintPath, body.fingerprintTicket, body.fingerprintName, body.removeFingerprint, existing?.fingerprint_path ?? null)
     : null
-  const rcmp = await resolveFile('rcmp', body.rcmpPath, body.rcmpName, body.removeRcmp, existing?.rcmp_path ?? null)
+  const rcmp = await resolveFile('rcmp', body.rcmpPath, body.rcmpTicket, body.rcmpName, body.removeRcmp, existing?.rcmp_path ?? null)
 
   if (fingerprint === 'invalid' || rcmp === 'invalid') {
     return NextResponse.json({ error: 'One of the uploaded files could not be accepted. Check the file type and size, then upload it again.' }, { status: 400 })

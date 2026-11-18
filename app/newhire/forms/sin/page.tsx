@@ -4,7 +4,6 @@ import Image from 'next/image'
 import { useRouter } from 'next/navigation'
 import { useState, useEffect } from 'react'
 import '../../../../styles/pages/form-pages.css'
-import { createClient } from '@/lib/supabase/client'
 import { FORMS_HOME, COMPLETE_PAGE } from '@/lib/routes'
 import { stepLabel } from '@/lib/form-order'
 import { INPUT_HINTS } from '@/lib/field-limits'
@@ -52,12 +51,9 @@ export default function SINForm() {
   const [userName, setUserName]       = useState('')
 
   useEffect(() => {
-    const supabase = createClient()
-    supabase.auth.getUser().then(async ({ data: { user } }) => {
-      if (!user) return
-      const { data } = await supabase.from('profiles').select('full_name').eq('id', user.id).single()
-      if (data?.full_name) setUserName(data.full_name)
-    }).catch(() => {})
+    // The name through the server (GET /api/me), never from the database in the browser
+    fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null)
+      .then(me => { if (me?.fullName) setUserName(me.fullName) })
   }, [])
 
   function formatSIN(value: string) {

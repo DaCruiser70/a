@@ -4,7 +4,7 @@ import Image from 'next/image'
 import { useRouter } from 'next/navigation'
 import { useState, useRef, useEffect } from 'react'
 import '../../../../styles/pages/form-pages.css'
-import { createClient } from '@/lib/supabase/client'
+import { uploadThroughServer } from '@/lib/upload-client'
 import { FORMS_HOME, COMPLETE_PAGE } from '@/lib/routes'
 import { stepLabel } from '@/lib/form-order'
 import { ACCOUNT_TYPES, BANK_NAMES, INPUT_HINTS } from '@/lib/field-limits'
@@ -83,12 +83,9 @@ export default function BankingForm() {
   const [userName, setUserName]       = useState('')
 
   useEffect(() => {
-    const supabase = createClient()
-    supabase.auth.getUser().then(async ({ data: { user } }) => {
-      if (!user) return
-      const { data } = await supabase.from('profiles').select('full_name').eq('id', user.id).single()
-      if (data?.full_name) setUserName(data.full_name)
-    }).catch(() => {})
+    // The name through the server (GET /api/me), never from the database in the browser
+    fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null)
+      .then(me => { if (me?.fullName) setUserName(me.fullName) })
   }, [])
 
   useEffect(() => {
@@ -190,22 +187,18 @@ export default function BankingForm() {
     setSaveError('')
 
     let voidChequePath: string | null = null
+    let voidChequeTicket: string | null = null
 
     if (chequeFile) {
-      const supabase = createClient()
-      const { data: { user } } = await supabase.auth.getUser()
-      if (user) {
-        const ext = CHEQUE_EXT_BY_TYPE[chequeFile.type] ?? 'jpg'
-        const path = `${user.id}/void-cheque.${ext}`
-        const { data: uploadData, error: uploadError } = await supabase.storage
-          .from('void-cheques')
-          .upload(path, chequeFile, { upsert: true })
-        if (uploadError) {
-          setSaveError('Failed to upload void cheque. Please try again.')
-          setSaving(false)
-          return
-        }
-        if (uploadData) voidChequePath = uploadData.path
+      // The server issues a signed URL for a path it picks; the file goes to it; the save confirms it
+      try {
+        const uploaded = await uploadThroughServer('void_cheque', 'void_cheque', chequeFile, CHEQUE_EXT_BY_TYPE[chequeFile.type])
+        voidChequePath   = uploaded.path
+        voidChequeTicket = uploaded.ticket
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : 'Failed to upload void cheque. Please try again.')
+        setSaving(false)
+        return
       }
     }
 
@@ -219,6 +212,7 @@ export default function BankingForm() {
         transitNumber:     form.transitNumber,
         accountNumber:     form.accountNumber,
         voidChequePath,
+        voidChequeTicket,
         voidChequeName:    chequeFile && voidChequePath ? chequeFile.name : undefined,
         removeVoidCheque:  !voidChequePath && removeOnFile && !!voidCheque,
       }),

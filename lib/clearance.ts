@@ -76,10 +76,7 @@ export const CLEARANCE_TEMPLATE_FILES: Record<ClearanceKind, string> = {
   rcmp:        'rcmp-form.xlsx',
 }
 
-// The only path a hire's upload may have: {userId}/{kind}.{ext}
-export function clearancePath(userId: string, kind: ClearanceKind, ext: string): string {
-  return `${userId}/${kind}.${ext}`
-}
+// Upload paths are issued by the server only ({userId}/{kind}-{random id}.{ext}): lib/uploads.ts
 
 export function fileExt(name: string): string {
   const dot = name.lastIndexOf('.')

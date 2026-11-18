@@ -5,10 +5,11 @@ import { afterHireFormSaved } from '@/lib/submission-server'
 import { encrypt, decrypt } from '@/lib/encrypt'
 import { recomputeProfileStatus } from '@/lib/hire-status'
 import { extFromPath } from '@/lib/download-name'
-import { VOID_CHEQUE_BUCKET, VOID_CHEQUE_EXTS } from '@/lib/void-cheque'
+import { VOID_CHEQUE_BUCKET } from '@/lib/void-cheque'
 import type { BankingInfo, VoidChequeColumn } from '@/types'
 import { z } from 'zod'
-import { ACCOUNT_TYPES, BANK_NAMES, FIELD_LIMITS, UPLOAD_MAX_BYTES, displayFileName } from '@/lib/field-limits'
+import { ACCOUNT_TYPES, BANK_NAMES, FIELD_LIMITS, displayFileName } from '@/lib/field-limits'
+import { checkUploadTicket, verifyStoredUpload } from '@/lib/uploads-server'
 import { zDigits, firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST } from '@/lib/field-validation'
 
 // The void cheque is optional for submitting the banking form, so a hire may remove it.
@@ -23,6 +24,7 @@ const BodySchema = z.strictObject({
   transitNumber:     zDigits('Transit number', FIELD_LIMITS.transitDigits),
   accountNumber:     zDigits('Account number', FIELD_LIMITS.accountMinDigits, FIELD_LIMITS.accountMaxDigits),
   voidChequePath:    z.string().max(200).nullable().optional(),
+  voidChequeTicket:  z.string().max(200).nullable().optional(),
   voidChequeName:    z.string().max(500).nullable().optional(),
   removeVoidCheque:  z.boolean().optional(),
 })
@@ -43,11 +45,10 @@ export async function POST(request: Request) {
   const { bankName, accountType, institutionNumber, transitNumber, accountNumber } = body
   const removeVoidCheque = body.removeVoidCheque === true
 
-  // Never trust the client-supplied path: it must be exactly {user.id}/void-cheque.{ext}
+  // The void cheque path must carry the ticket the server issued to THIS hire (POST /api/forms/uploads)
   let newPath: string | null = null
-  if (body.voidChequePath !== undefined && body.voidChequePath !== null && body.voidChequePath !== '') {
-    const allowed = VOID_CHEQUE_EXTS.map(ext => `${user.id}/void-cheque.${ext}`)
-    if (typeof body.voidChequePath !== 'string' || !allowed.includes(body.voidChequePath)) {
+  if (body.voidChequePath) {
+    if (!(await checkUploadTicket(user.id, 'void_cheque', 'void_cheque', body.voidChequePath, body.voidChequeTicket))) {
       return NextResponse.json({ error: 'Invalid void cheque upload. Please choose the file again.' }, { status: 400 })
     }
     newPath = body.voidChequePath
@@ -71,24 +72,21 @@ export async function POST(request: Request) {
   let chequeAction: 'replaced' | 'removed' | null = null
 
   if (newPath) {
-    // Size comes from storage, not the client; this also confirms the upload exists
-    const fileName = newPath.split('/').pop()!
-    const { data: listed, error: listError } = await admin.storage
-      .from(VOID_CHEQUE_BUCKET)
-      .list(user.id, { search: fileName })
-    const object = listed?.find(o => o.name === fileName)
-    if (!listError && !object) {
-      return NextResponse.json({ error: 'We could not find your uploaded void cheque. Please upload it again.' }, { status: 400 })
+    // The file must really be at that path and be what it claims (removed from storage if not);
+    // its size comes from storage, never from the browser
+    const stored = await verifyStoredUpload(admin, user.id, 'void_cheque', 'void_cheque', newPath)
+    if (!stored.ok) {
+      return NextResponse.json({
+        error: stored.reason === 'missing'
+          ? 'We could not find your uploaded void cheque. Please upload it again.'
+          : 'The void cheque could not be accepted. Upload a PDF, JPG or PNG of 10 MB or less.',
+      }, { status: 400 })
     }
-    const size = object?.metadata?.size
-    if (typeof size === 'number' && size > UPLOAD_MAX_BYTES) {
-      await admin.storage.from(VOID_CHEQUE_BUCKET).remove([newPath])
-      return NextResponse.json({ error: 'The void cheque is too large. The maximum is 10 MB.' }, { status: 400 })
-    }
+    const size = stored.size
     chequeColumns = {
       void_cheque_path:        newPath,
       void_cheque_name:        displayFileName(body.voidChequeName, `void-cheque.${extFromPath(newPath)}`),
-      void_cheque_size:        typeof size === 'number' ? size : null,
+      void_cheque_size:        size,
       void_cheque_uploaded_at: new Date().toISOString(),
     }
     if (oldPath) chequeAction = 'replaced'

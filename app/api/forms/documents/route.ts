@@ -6,29 +6,22 @@ import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { recomputeProfileStatus, hasCompanyVehicle } from '@/lib/hire-status'
 import { syncClearancePackage } from '@/lib/clearance-package'
 import { afterHireFormSaved } from '@/lib/submission-server'
-import { FIELD_LIMITS, UPLOAD_EXTENSIONS, UPLOAD_MAX_BYTES, displayFileName } from '@/lib/field-limits'
+import { FIELD_LIMITS, displayFileName } from '@/lib/field-limits'
 import { zText, zIsoDate, firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST } from '@/lib/field-validation'
+import { DOCUMENTS_BUCKET as BUCKET, DOCUMENT_TYPES, MULTI_DOCUMENT_TYPES as MULTI_TYPES } from '@/lib/uploads'
+import { checkUploadTicket, verifyStoredUpload } from '@/lib/uploads-server'
 
-const BUCKET = 'newhire-documents'
-
-// Every document type the Documents page offers. The required ones and their rules live in
-// lib/required-documents.ts; the rest are optional.
-const DOCUMENT_TYPES = [
-  'td1_federal', 'td1_provincial', 'drivers_license', 'alternative_id', 'proof_of_insurance',
-  'cpic_background_check', 'work_permit', 'trade_license', 'safety_certification',
-] as const
-const MULTI_TYPES: readonly string[] = ['trade_license', 'safety_certification']
-const ALLOWED_MIME = ['application/pdf', 'image/jpeg', 'image/png']
-
-// Only what the page sends. Completeness is never taken from the browser: it is worked out from the
-// stored documents after the save (afterHireFormSaved). file_size from the browser is ignored; the
-// real size comes from storage.
+// Step C of a document upload (A: POST /api/forms/uploads issues a signed URL for a path the server
+// picks; B: the browser uploads to it). Only what the page sends. The path must carry the ticket the
+// server issued to THIS hire for THIS document type, and the stored file must pass the size, type and
+// first-bytes check. Completeness is never taken from the browser: it is worked out from the stored
+// documents after the save (afterHireFormSaved). Sizes come from storage, never from the browser.
 const BodySchema = z.strictObject({
   document_type:  z.enum(DOCUMENT_TYPES, { error: 'Unknown document type.' }),
   document_label: zText('Document name', FIELD_LIMITS.shortText),
   file_path:      z.string().min(1).max(200),
+  upload_ticket:  z.string().min(1).max(200),
   file_name:      z.string().max(1000),
-  file_size:      z.number().int().nonnegative().optional(),
   expiry_date:    zIsoDate.nullable().optional(),
 })
 
@@ -39,17 +32,23 @@ export async function GET() {
 
   const admin = createServiceClient()
   // file_path is deliberately excluded — storage paths never leave the server
-  const [{ data: documents }, { data: equipment }] = await Promise.all([
+  const [{ data: documents }, { data: equipment }, { data: profile }] = await Promise.all([
     admin
       .from('newhire_documents')
       .select('id, user_id, document_type, document_label, file_name, file_size, expiry_date, form_status, flag_reason, uploaded_at, updated_at, reviewed_at, reviewed_by, sharepoint_filed, sharepoint_filed_at')
       .eq('user_id', user.id)
       .order('uploaded_at', { ascending: false }),
     admin.from('equipment_provisioning').select('items').eq('user_id', user.id).maybeSingle(),
+    admin.from('profiles').select('office_location').eq('id', user.id).maybeSingle(),
   ])
 
-  // company_vehicle: the Driver's License is then the required ID (lib/required-documents.ts)
-  return NextResponse.json({ documents: documents ?? [], company_vehicle: hasCompanyVehicle(equipment?.items) })
+  // company_vehicle: the Driver's License is then the required ID (lib/required-documents.ts);
+  // office_location: the hire's own office, for the provincial TD1 hint
+  return NextResponse.json({
+    documents: documents ?? [],
+    company_vehicle: hasCompanyVehicle(equipment?.items),
+    office_location: profile?.office_location ?? null,
+  })
 }
 
 export async function POST(request: Request) {
@@ -72,34 +71,26 @@ export async function POST(request: Request) {
     const { field, message } = firstIssue(parsed.error)
     return NextResponse.json({ error: message, field }, { status: 400 })
   }
-  const { document_type, document_label, file_path, expiry_date } = parsed.data
+  const { document_type, document_label, file_path, upload_ticket, expiry_date } = parsed.data
   const file_name = displayFileName(parsed.data.file_name, `${document_type}.pdf`)
 
-  // The path must be exactly this hire's folder for this type: {user}/{type}/{timestamp}.{pdf|jpg|jpeg|png}
-  const exts = UPLOAD_EXTENSIONS.join('|')
-  const pathPattern = new RegExp(`^${user.id}/${document_type}/\\d{10,16}\\.(${exts})$`, 'i')
-  if (!pathPattern.test(file_path)) {
-    return NextResponse.json({ error: 'Only PDF, JPG or PNG files can be uploaded. Please choose the file again.' }, { status: 400 })
+  // Issued by this server to this hire for this document type (path shape, owner, expiry, signature)
+  if (!(await checkUploadTicket(user.id, 'document', document_type, file_path, upload_ticket))) {
+    return NextResponse.json({ error: 'That upload could not be confirmed. Please upload the file again.' }, { status: 400 })
   }
 
   const admin = createServiceClient()
 
-  // The file must really be in storage; its size and type come from storage, not the browser
-  const folder = `${user.id}/${document_type}`
-  const objectName = file_path.slice(folder.length + 1)
-  const { data: listed, error: listError } = await admin.storage.from(BUCKET).list(folder, { search: objectName })
-  const object = listed?.find(o => o.name === objectName)
-  if (listError || !object) {
-    return NextResponse.json({ error: 'We could not find your upload. Please upload the file again.' }, { status: 400 })
-  }
-  const size = typeof object.metadata?.size === 'number' ? object.metadata.size : null
-  const mime = typeof object.metadata?.mimetype === 'string' ? object.metadata.mimetype : null
-  if ((size !== null && size > UPLOAD_MAX_BYTES) || (mime !== null && !ALLOWED_MIME.includes(mime))) {
-    await admin.storage.from(BUCKET).remove([file_path])
+  // The file must really be at that path, and be what it claims (removed from storage if not)
+  const stored = await verifyStoredUpload(admin, user.id, 'document', document_type, file_path)
+  if (!stored.ok) {
     return NextResponse.json({
-      error: size !== null && size > UPLOAD_MAX_BYTES ? 'File is too large. Maximum size is 10 MB.' : 'Only PDF, JPG or PNG files can be uploaded.',
+      error: stored.reason === 'missing'
+        ? 'We could not find your upload. Please upload the file again.'
+        : 'That file could not be accepted. Upload a PDF, JPG or PNG of 10 MB or less.',
     }, { status: 400 })
   }
+  const size = stored.size
 
   if (MULTI_TYPES.includes(document_type)) {
     const { error } = await admin.from('newhire_documents').insert({
@@ -125,7 +116,7 @@ export async function POST(request: Request) {
     // One row per slot: an upload replaces the earlier file (unless HR already approved it)
     const { data: existing } = await admin
       .from('newhire_documents')
-      .select('id, form_status')
+      .select('id, form_status, file_path')
       .eq('user_id', user.id)
       .eq('document_type', document_type)
       .maybeSingle()
@@ -164,6 +155,11 @@ export async function POST(request: Request) {
     if (error) {
       console.error(`newhire_documents save failed (code ${error.code})`)
       return NextResponse.json({ error: 'Failed to save document. Please try again.' }, { status: 500 })
+    }
+    // The replaced file goes only after the row points at the new one
+    if (existing?.file_path && existing.file_path !== file_path) {
+      const { error: removeError } = await admin.storage.from(BUCKET).remove([existing.file_path])
+      if (removeError) console.error('[documents] failed to remove a replaced file')
     }
   }
 
