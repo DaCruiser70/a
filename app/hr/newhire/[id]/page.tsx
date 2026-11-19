@@ -956,6 +956,20 @@ export default function HRNewHirePage() {
                         </li>
                       )
                     })}
+                    {/* Optional, never counted. Status and date only: HR never sees the answers. */}
+                    <li>
+                      <div className="hh-formlist-item hh-formlist-static">
+                        <span className="hh-formlist-text">
+                          <span className="hh-formlist-name">Getting to know you</span>
+                          <span className="hh-formlist-date">
+                            {hire.getting_to_know_you_sent_at
+                              ? `Sent to Elan, ${formatPlanDate(hire.getting_to_know_you_sent_at)}`
+                              : 'Not submitted'}
+                          </span>
+                        </span>
+                        <StatusPill tone="grey">Optional</StatusPill>
+                      </div>
+                    </li>
                   </ul>
                   {clearanceAvailable && (
                     <div className="hh-card-foot left">

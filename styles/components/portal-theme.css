@@ -67,6 +67,15 @@
   --portal-hero-to:   #073340;
 }
 
+/* Deep berry: the recognition portal (keep in step with lib/portal-theme.ts) */
+[data-portal="recognition"] {
+  --portal-accent:    #8A2846;
+  --portal-hover:     #6E1F38;
+  --portal-soft:      #F7E9EE;
+  --portal-hero-from: #8A2846;
+  --portal-hero-to:   #4F1527;
+}
+
 /* ── Portal name pill (header identity) ── */
 .portal-name {
   display: inline-flex; align-items: center; gap: 7px; white-space: nowrap;

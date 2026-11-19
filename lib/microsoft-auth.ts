@@ -16,7 +16,7 @@ export const MICROSOFT_REFUSED_MESSAGE = 'Your Microsoft account is not set up f
 
 // Roles a staff account may hold to sign in with Microsoft. Newhire never. A shared regional
 // project-management account is never signed in to directly: its members sign in as themselves.
-export const MICROSOFT_STAFF_ROLES: readonly Role[] = ['hr', 'stakeholder', 'payroll', 'manager', 'project_mgmt', 'clearance']
+export const MICROSOFT_STAFF_ROLES: readonly Role[] = ['hr', 'stakeholder', 'payroll', 'manager', 'project_mgmt', 'clearance', 'recognition']
 
 export const PM_REGIONS = ['Ontario', 'New Brunswick', 'Nova Scotia'] as const
 

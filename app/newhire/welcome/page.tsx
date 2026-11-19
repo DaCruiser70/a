@@ -9,6 +9,7 @@ import type { FormStep, FormStepState } from '@/components/welcome/WireJourney'
 import '../../../styles/pages/careers.css'
 import { ONBOARDING_ITEMS, ONBOARDING_ITEM_SHORT, type OnboardingItem } from '@/lib/form-order'
 import { computeDocumentStatus } from '@/lib/submission'
+import { loadGtkyState } from '@/lib/getting-to-know-you-server'
 import '../../../styles/pages/welcome-wire.css'
 
 // The hire's welcome page ("follow the wire"). The banner ring, the header shortcut and station 5
@@ -19,7 +20,12 @@ export default async function WelcomePage() {
   const auth = await requireRole('newhire')
   if (auth instanceof NextResponse) redirect('/login')
 
-  const { forms, docs, req } = await loadHireStatusInputs(createServiceClient(), auth.user.id)
+  const admin = createServiceClient()
+  const [{ forms, docs, req }, gtky] = await Promise.all([
+    loadHireStatusInputs(admin, auth.user.id),
+    // The optional questionnaire: a sixth row on station 5, never counted in the ring or the steps
+    loadGtkyState(admin, auth.user.id),
+  ])
   const computed = computeHireStatus(forms, docs, req)
   // By key, never by position: forms is personal, banking, sin, policy (loadHireStatusInputs)
   const [personal, banking, sin, policy] = forms.map(s => s ?? 'pending') as FormStatus[]
@@ -37,5 +43,5 @@ export default async function WelcomePage() {
     return { key, label: ONBOARDING_ITEM_SHORT[key], state }
   })
 
-  return <WelcomeView steps={steps} doneCount={computed.approvedCount} />
+  return <WelcomeView steps={steps} doneCount={computed.approvedCount} optionalSent={gtky.state === 'submitted'} />
 }

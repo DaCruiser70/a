@@ -296,6 +296,9 @@ export async function POST(request: Request) {
     version:  String(plan.assignment_seq),
   })
 
+  // Recognition: the hire's name, and the start date when one is stored. Once per hire.
+  await queueNotification({ template: 'recognition_new_hire', hireId: newUser.user.id, payload: {} })
+
   // No-op until the manager submits a PSPC & RCMP plan; kept so every region save runs the sync
   await syncPmRequest(admin, newUser.user.id, { by: user.id, label: 'HR' })
 

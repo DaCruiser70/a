@@ -13,6 +13,7 @@ export const NOTIFICATION_TEMPLATES = [
   'vehicle_rob_task', 'vehicle_heather_task', 'vehicle_license_review', 'vehicle_insurance_task', 'vehicle_complete',
   'item_flagged', 'hire_approved', 'hire_all_set', 'payroll_done', 'stakeholder_tasks_created',
   'daily_reminder',
+  'recognition_new_hire', 'recognition_questionnaire_submitted',
 ] as const
 export type NotificationTemplate = typeof NOTIFICATION_TEMPLATES[number]
 
@@ -21,13 +22,14 @@ export type NotificationTemplate = typeof NOTIFICATION_TEMPLATES[number]
 //   hire             the hire's own address (personal email if HR gave one, else the login)
 //   payroll          active accounts holding the payroll role
 //   clearance        active accounts holding the clearance role
+//   recognition      active accounts holding the recognition role
 //   manager          the assigned manager (active managers row, linked to an active manager account)
 //   pm_region        the active project management team members of the request's region
 //   stakeholder      the stakeholder the task was assigned to (active, stakeholder role)
 //   vehicle_*        the account for that company vehicle step (lib/stakeholder-mapping.ts)
 export const AUDIENCES = [
   'hr', 'hire', 'payroll', 'clearance', 'manager', 'pm_region', 'stakeholder',
-  'vehicle_rob', 'vehicle_heather', 'vehicle_marley',
+  'vehicle_rob', 'vehicle_heather', 'vehicle_marley', 'recognition',
 ] as const
 export type Audience = typeof AUDIENCES[number]
 
@@ -43,6 +45,7 @@ export const AUDIENCE_LABELS: Record<Audience, string> = {
   vehicle_rob:     'Vehicle: Rob',
   vehicle_heather: 'Vehicle: Heather',
   vehicle_marley:  'Vehicle: Marley',
+  recognition:     'Recognition',
 }
 
 // Portal pages a notification may link to. The link is built from NEXT_PUBLIC_APP_URL and one of
@@ -66,6 +69,8 @@ export const LINK_ROUTES = {
   pm_home:           () => '/project-mgmt/dashboard',
   hr_home:           () => '/hr/dashboard',
   hr_outbox:         () => '/hr/outbox',
+  recognition_home:  () => '/recognition/dashboard',
+  recognition_questionnaire: (id: string) => `/recognition/hires/${id}`,
 } as const
 export type LinkRoute = keyof typeof LINK_ROUTES
 
@@ -77,6 +82,7 @@ const LINK_FALLBACK: Record<LinkRoute, string> = {
   newhire_forms: '/newhire/forms', newhire_clearance: '/newhire/forms/clearance', newhire_welcome: '/newhire/welcome',
   stakeholder_home: '/stakeholder/dashboard', manager_home: '/manager/dashboard', pm_home: '/project-mgmt/dashboard',
   hr_home: '/hr/dashboard', hr_outbox: '/hr/outbox',
+  recognition_home: '/recognition/dashboard', recognition_questionnaire: '/recognition/dashboard',
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -113,6 +119,9 @@ export const TEMPLATE_DEFS: Record<NotificationTemplate, TemplateDef> = {
   // One merged email per person per day (lib/reminders.ts). Its recipients are the targets listed in
   // the row (each re-checked at send time); the audience shown is filled from those targets.
   daily_reminder:             { label: 'Daily reminder',                               audience: [],                  link: 'hr_home' },
+  // Recognition: the hire's name (and start date when stored) only, never an answer
+  recognition_new_hire:                 { label: 'New hire (recognition)',              audience: ['recognition'], link: 'recognition_home' },
+  recognition_questionnaire_submitted:  { label: 'Getting to know you submitted',       audience: ['recognition'], link: 'recognition_questionnaire' },
 }
 
 export const TEMPLATE_LABELS: Record<NotificationTemplate, string> = Object.fromEntries(

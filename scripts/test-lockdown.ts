@@ -34,6 +34,7 @@ const TABLES: Record<string, { col: string; value: string | boolean }> = {
   audit_log: { col: 'id', value: ZERO }, banking_info: { col: 'id', value: ZERO },
   clearance_info: { col: 'id', value: ZERO }, clearance_stage_history: { col: 'id', value: ZERO },
   clearance_tracking: { col: 'id', value: ZERO }, equipment_provisioning: { col: 'id', value: ZERO },
+  getting_to_know_you: { col: 'user_id', value: ZERO },
   hr_notes: { col: 'id', value: ZERO }, manager_plans: { col: 'id', value: ZERO },
   managers: { col: 'id', value: ZERO }, microsoft_identities: { col: 'id', value: ZERO },
   newhire_documents: { col: 'id', value: ZERO }, notification_keys: { col: 'dedupe_key', value: PROBE },

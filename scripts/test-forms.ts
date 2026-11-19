@@ -1,5 +1,6 @@
-// New hire forms: Documents completion (Job 1) and field limits and formats (Job 3). Pure checks
-// against the real rule code; nothing is written to the database.
+// New hire forms: Documents completion (Job 1), field limits and formats (Job 3), uploads and the
+// optional "Getting to know you" questionnaire. Pure checks against the real rule code, plus server
+// checks on temporary accounts when the app is running.
 //
 // Usage (from the project root):
 //   npx tsx scripts/test-forms.ts                                     (pure checks only)
@@ -35,6 +36,22 @@ import {
 import { FormStatusBody, DocumentReviewBody, NoteBody } from '../lib/review-schemas'
 import { esc } from '../lib/safe-html'
 import { formatPhoneInput, phoneDigitsFromInput, PHONE_ERROR } from '../lib/phone-format'
+import { GtkyBodySchema, GtkyAnswersSchema, submitError, EMPTY_SUBMIT_MESSAGE } from '../lib/getting-to-know-you-schema'
+import { emptyAnswers, answeredCount, type GtkyAnswers } from '../lib/getting-to-know-you'
+import { toStored, fromStored, questionnairePdf, questionnaireFileName } from '../lib/getting-to-know-you-server'
+import { isEncrypted } from '../lib/encrypt'
+import { noticeEmail } from '../lib/email-templates'
+import { queueNotification } from '../lib/notify'
+import { loadSnapshot } from '../lib/reminders'
+import { encrypt } from '../lib/encrypt'
+import { hashRevealCode } from '../lib/reveal-server'
+import {
+  RECOGNITION_UNLOCK_SECONDS, NOT_PROVIDED, ADDRESS_STAGE_LABEL, ADDRESS_STAGE_MESSAGE, NAME_SEARCH_MAX, NAME_SEARCH_PATTERN,
+  addressComplete, birthdayMonthDay, personalInfoStage,
+} from '../lib/recognition-hires'
+import { torontoDate } from '../lib/business-days'
+import { RECOGNITION_UNLOCK_COOKIE, readUnlock, sessionBinding, signUnlock } from '../lib/recognition-unlock'
+import { anyApprovedHire } from '../lib/recognition-hires-server'
 
 let passed = 0
 let failed = 0
@@ -545,6 +562,697 @@ async function testServerReadsAndUploads() {
   }
 }
 
+// ── Getting to know you: the optional questionnaire ──
+
+const fullAnswers = (over: Partial<GtkyAnswers> = {}): GtkyAnswers => ({
+  ...emptyAnswers(),
+  preferredName: 'Sam', outsideWork: ['Music', 'Travel'], outsideWorkMore: 'Hiking and jazz',
+  importantPeople: 'Partner Alex and a dog called Biscuit', favouriteFoods: 'Pho', gifts: ['Gift cards'],
+  teamActivities: ['Games / trivia'], brands: ['Nike', 'Other'], shirtSize: 'M', jacketSize: 'L',
+  ...over,
+})
+const gtkyOk = (answers: unknown, action = 'save') => GtkyBodySchema.safeParse({ action, answers }).success
+
+function testQuestionnaireValidation() {
+  check('questionnaire: a full set of answers is accepted', gtkyOk(fullAnswers()))
+  check('questionnaire: an empty draft can be saved', gtkyOk({}))
+  check('questionnaire: unknown answer key refused', !gtkyOk({ ...fullAnswers(), salary: '1' }))
+  check('questionnaire: unknown top-level key refused', !GtkyBodySchema.safeParse({ action: 'save', answers: {}, userId: UID_B }).success)
+  check('questionnaire: unknown action refused', !GtkyBodySchema.safeParse({ action: 'approve', answers: {} }).success)
+  check('questionnaire: 500 characters accepted', gtkyOk({ funFact: 'x'.repeat(500) }))
+  check('questionnaire: 501 characters refused', !gtkyOk({ funFact: 'x'.repeat(501) }))
+  check('questionnaire: Question 3 limited to 500', !gtkyOk({ importantPeople: 'y'.repeat(501) }))
+  check('questionnaire: preferred name limited to 60', gtkyOk({ preferredName: 'A'.repeat(60) }) && !gtkyOk({ preferredName: 'A'.repeat(61) }))
+  check('questionnaire: preferred name letters only', !gtkyOk({ preferredName: 'Sam 2' }))
+  check('questionnaire: sizes limited to 20', gtkyOk({ shirtSize: 'S'.repeat(20) }) && !gtkyOk({ jacketSize: 'L'.repeat(21) }))
+  check('questionnaire: a choice not on the list refused', !gtkyOk({ gifts: ['Cash'] }) && !gtkyOk({ brands: ['nike'] }))
+  check('questionnaire: a choice from another question refused', !gtkyOk({ outsideWork: ['Gift cards'] }))
+  check('questionnaire: the same choice twice refused', !gtkyOk({ outsideWork: ['Music', 'Music'] }))
+  check('questionnaire: choices must be a list', !gtkyOk({ gifts: 'Gift cards' }))
+  const ordered = GtkyAnswersSchema.safeParse({ outsideWork: ['Travel', 'Music'] })
+  check('questionnaire: choices stored in the list order', ordered.success && ordered.data.outsideWork.join('|') === 'Music|Travel')
+  check('questionnaire: HTML refused', !gtkyOk({ fanOf: '<b>Leafs</b>' }) && !gtkyOk({ funFact: 'x <script>alert(1)</script>' })
+    && !gtkyOk({ dayOff: '<!-- hi -->' }) && !gtkyOk({ wantToTry: '</p>' }))
+  check('questionnaire: "<3" and "a < b" are fine (not HTML)', gtkyOk({ funFact: 'I <3 dogs' }) && gtkyOk({ funFact: 'a < b' }))
+  check('questionnaire: control characters refused', !gtkyOk({ dietary: 'nuts\u0007' }))
+  check('questionnaire: zero-width characters refused', !gtkyOk({ dietary: 'nu​ts' }) && !gtkyOk({ preferredName: 'Sa‮m' }))
+  check('questionnaire: line breaks kept in longer answers', GtkyAnswersSchema.safeParse({ places: 'Banff\nLisbon' }).data?.places === 'Banff\nLisbon')
+  check('questionnaire: whitespace-only answers become empty', GtkyAnswersSchema.safeParse({ places: '   \n ' }).data?.places === null)
+  check('questionnaire: empty submit refused', submitError(emptyAnswers()) === EMPTY_SUBMIT_MESSAGE)
+  check('questionnaire: one choice is enough to submit', submitError({ ...emptyAnswers(), brands: ['Nike'] }) === null)
+  const msg = GtkyBodySchema.safeParse({ action: 'save', answers: { fanOf: '<b>SecretValue</b>' } })
+  check('questionnaire: error messages never echo the answer', !msg.success && !JSON.stringify(msg.error.issues.map(i => i.message)).includes('SecretValue'))
+  check('questionnaire: answeredCount counts questions, not characters', answeredCount(fullAnswers()) === 10)
+}
+
+function testQuestionnaireNotCounted() {
+  check('questionnaire: not one of the onboarding items', !(ONBOARDING_ITEMS as readonly string[]).includes('getting_to_know_you')
+    && !(ONBOARDING_ITEMS as readonly string[]).includes('gtky') && ONBOARDING_ITEM_COUNT === 5)
+  check('questionnaire: not a required item or a flag section', REQUIRED_ITEMS.length === 5 && FLAG_SECTIONS.length === 5)
+  const s = computeSubmission(FORMS_SENT, [doc('td1_federal'), doc('td1_provincial'), doc('drivers_license')])
+  check('questionnaire: completion is the five items only', s.total === 5 && s.complete)
+  // The reminder run, its renderer, completion and the hire status never read the questionnaire
+  const untouched = ['lib/reminders.ts', 'lib/reminders-render.ts', 'lib/reminder-payload.ts', 'lib/submission.ts',
+    'lib/submission-server.ts', 'lib/hire-status.ts', 'lib/form-order.ts']
+    .every(f => !/getting.to.know|gtky/i.test(readFileSync(f, 'utf8')))
+  check('questionnaire: reminders, completion and hire status never reference it', untouched)
+  check('questionnaire: the welcome ring and headline use the five steps only',
+    /total\s*=\s*steps\.length/.test(readFileSync('components/welcome/WireJourney.tsx', 'utf8'))
+    && /ONBOARDING_ITEMS\.map/.test(readFileSync('app/newhire/welcome/page.tsx', 'utf8')))
+  check('questionnaire: HR creating a hire queues the recognition notice',
+    /template:\s*'recognition_new_hire'/.test(readFileSync('app/api/hr/hires/route.ts', 'utf8')))
+}
+
+function testQuestionnaireStorageAndPdf() {
+  // PDF: made from answers, valid structure, text escaped
+  const tricky = fullAnswers({ funFact: 'Bracket ) Tj ET BT (injected) \\ done', anythingElse: 'Line one\nLine two ’quotes’ — café 😀' })
+  const pdf = questionnairePdf('Sam O’Neil', '2026-11-18T15:00:00Z', tricky)
+  const text = pdf.toString('latin1')
+  check('PDF: starts and ends like a PDF', text.startsWith('%PDF-1.4') && text.trimEnd().endsWith('%%EOF'))
+  const xrefAt = Number(/startxref\n(\d+)/.exec(text)?.[1])
+  const offsets = [...text.slice(xrefAt).matchAll(/^(\d{10}) 00000 n $/gm)].map(m => Number(m[1]))
+  check('PDF: every cross-reference points at its object', offsets.length > 5 && offsets.every((o, i) => text.startsWith(`${i + 1} 0 obj`, o)))
+  check('PDF: brackets and backslashes in answers are escaped', text.includes('Bracket \\) Tj ET BT \\(injected\\) \\\\ done'))
+  check('PDF: characters outside the font print as "?"', text.includes('caf\\351 ?'))
+  const long = Object.fromEntries(['outsideWorkMore', 'fanOf', 'favouriteFoods', 'goToOrder', 'treatPlace', 'places', 'dietary', 'giftsSpecific',
+    'giftAvoid', 'activityIdea', 'activityAvoid', 'dayOff', 'wantToTry', 'funFact', 'anythingElse', 'brandNotes'].map(k => [k, 'word '.repeat(99)]))
+  check('PDF: long questionnaires flow onto more pages', /\/Count ([2-9]|\d{2,})/.test(questionnairePdf('A', null, fullAnswers(long)).toString('latin1')))
+  check('PDF: file name is letters, digits and hyphens', questionnaireFileName('Zoë O’Neil <x>') === 'Getting-to-know-you-Zoe-O-Neil-x.pdf')
+
+  const ctx = { hireName: 'Sam Lee', firstName: 'Sam', startDate: 'December 1, 2026', section: null, taskNames: [], link: 'https://portal.example/recognition/dashboard' }
+  const hired = noticeEmail('recognition_new_hire', ctx)
+  check('email: new hire notice carries the name and start date', hired.text.includes('Sam Lee') && hired.text.includes('December 1, 2026'))
+  check('email: new hire notice has no start date line when none is stored', !noticeEmail('recognition_new_hire', { ...ctx, startDate: null }).text.includes('Start date'))
+  const sent = noticeEmail('recognition_questionnaire_submitted', ctx)
+  check('email: submitted notice subject is "[Name] submitted their questionnaire"', sent.subject === 'Sam Lee submitted their questionnaire')
+  check('email: notices never name questionnaire answers', ![hired, sent].some(e => /biscuit|allerg|partner/i.test(e.text + e.html)))
+
+  if (!process.env.ENCRYPTION_KEY) {
+    console.log('INFO  questionnaire encryption checks skipped (run with --env-file=.env.local)')
+    return
+  }
+  const stored = toStored(fullAnswers())
+  check('storage: Question 3 is stored encrypted', isEncrypted(stored.important_people_enc) && !stored.important_people_enc!.includes('Biscuit'))
+  check('storage: Question 3 is not in the plain answers', !('importantPeople' in stored.answers) && !JSON.stringify(stored.answers).includes('Biscuit'))
+  check('storage: answers come back the same', JSON.stringify(fromStored(stored)) === JSON.stringify(fullAnswers()))
+  check('storage: unknown stored keys and choices are dropped', JSON.stringify(fromStored({ answers: { evil: 'x', gifts: ['Gift cards', 'Cash'] }, important_people_enc: null }))
+    === JSON.stringify({ ...emptyAnswers(), gifts: ['Gift cards'] }))
+}
+
+async function testQuestionnaireServer() {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.AUTH_SIGNING_SECRET || !process.env.ENCRYPTION_KEY) {
+    console.log('INFO  questionnaire server checks skipped (run with --env-file=.env.local)')
+    return
+  }
+  const mode = process.env.EMAIL_MODE?.trim().toLowerCase()
+  if (mode !== 'console' && mode !== 'test') {
+    console.log('INFO  questionnaire server checks skipped: set EMAIL_MODE=console (or test) for the app and this script')
+    return
+  }
+  const admin = createServiceClient()
+  const probe = await admin.from('getting_to_know_you').select('user_id').limit(1)
+  if (probe.error) {
+    console.log('INFO  questionnaire server checks skipped: run 20261118_getting_to_know_you.sql first')
+    return
+  }
+  const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+    console.log('INFO  the app is not running: questionnaire server checks skipped (start it and run again)')
+    return
+  }
+
+  const runId = randomBytes(5).toString('hex')
+  const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+  const users: string[] = []
+  type Who = { id: string; cookie: string }
+  async function makeUser(role: 'newhire' | 'hr' | 'recognition' | 'stakeholder', label: string, fullName: string): Promise<Who> {
+    const email = `selftest-gtky-${label}-${runId}@example.com`
+    const password = randomBytes(24).toString('base64url')
+    const { data: u, error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { role, roles: [role] }, user_metadata: { full_name: fullName },
+    })
+    if (error || !u.user) throw new Error('could not create a temporary account')
+    users.push(u.user.id)
+    await admin.from('profiles').update({ role, roles: [role], full_name: fullName }).eq('id', u.user.id)
+    const client = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { data: signedIn } = await client.auth.signInWithPassword({ email, password })
+    if (!signedIn.session) throw new Error('could not sign in a temporary account')
+    const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+    const chunks = value.match(/.{1,3180}/g) ?? []
+    const parts = chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)
+    if (role !== 'newhire') parts.push(`${OTP_SESSION_COOKIE}=${await signOtpSession(u.user.id)}`)
+    return { id: u.user.id, cookie: parts.join('; ') }
+  }
+  const get  = (path: string, who?: Who) => fetch(`${base}${path}`, { headers: who ? { Cookie: who.cookie } : {}, redirect: 'manual' })
+  const post = (path: string, body: unknown, who?: Who) => fetch(`${base}${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(who ? { Cookie: who.cookie } : {}) }, body: JSON.stringify(body),
+  })
+  const API = '/api/forms/getting-to-know-you'
+  const SECRET_WORDS = ['Biscuit', 'Hiking and jazz', 'Pho']
+  const leaks = (text: string) => SECRET_WORDS.some(w => text.includes(w))
+
+  try {
+    const hireA = await makeUser('newhire', 'a', 'Selftest Gtkya Hire')
+    const hireB = await makeUser('newhire', 'b', 'Selftest Gtkyb Hire')
+    const hr    = await makeUser('hr', 'hr', 'Selftest Gtky Hr')
+    const recog = await makeUser('recognition', 'rc', 'Selftest Gtky Recognition')
+    const stake = await makeUser('stakeholder', 's', 'Selftest Gtky Stake')
+
+    // Who may use the hire's route
+    check('gtky route: no session → 401', (await get(API)).status === 401 && (await post(API, { action: 'save', answers: {} })).status === 401)
+    check('gtky route: HR → 403', (await get(API, hr)).status === 403 && (await post(API, { action: 'save', answers: {} }, hr)).status === 403)
+    check('gtky route: recognition and other roles → 403', (await get(API, recog)).status === 403 && (await get(API, stake)).status === 403)
+
+    // Validation over HTTP
+    check('gtky route: unknown key → 400', (await post(API, { action: 'save', answers: { salary: '1' } }, hireA)).status === 400)
+    check('gtky route: HTML → 400', (await post(API, { action: 'save', answers: { fanOf: '<img src=x>' } }, hireA)).status === 400)
+    check('gtky route: over the limit → 400', (await post(API, { action: 'save', answers: { funFact: 'x'.repeat(501) } }, hireA)).status === 400)
+    check('gtky route: empty submit → 400', (await post(API, { action: 'submit', answers: {} }, hireA)).status === 400)
+
+    // Before: the five-item numbers, the reminder facts and the welcome page for this hire
+    const statusBefore = await (await get('/api/newhire/status', hireA)).json()
+    const snapBefore = JSON.stringify((await loadSnapshot(admin, { hireIds: [hireA.id] })).hires)
+    const welcomeBefore = await (await get('/newhire/welcome', hireA)).text()
+    // Station 5 renders in the browser once the hire reaches it, so check the props the server hands
+    // the journey (the row itself is in the hand click-through)
+    const optionalFlag = (html: string) => /\\*"optionalSent\\*":(true|false)/.exec(html)?.[1]
+    check('welcome: the journey gets the optional row as not sent', optionalFlag(welcomeBefore) === 'false')
+    check('checklist: questionnaire not started', statusBefore.gettingToKnowYou?.state === 'not_started')
+
+    // Save, come back, carry on
+    const saved = await post(API, { action: 'save', answers: fullAnswers() }, hireA)
+    const back = await (await get(API, hireA)).json()
+    check('gtky: a draft saves and comes back (Question 3 included, for its owner)', saved.status === 200 && back.state === 'draft'
+      && back.answers?.importantPeople === 'Partner Alex and a dog called Biscuit' && back.answers?.preferredName === 'Sam')
+    check('gtky: another hire cannot read it', (await (await get(API, hireB)).json()).state === 'not_started')
+    const { data: row } = await admin.from('getting_to_know_you').select('answers, important_people_enc, status').eq('user_id', hireA.id).single()
+    check('gtky: Question 3 stored encrypted, not in the plain answers', !!row && isEncrypted(row.important_people_enc)
+      && !row.important_people_enc!.includes('Biscuit') && !JSON.stringify(row.answers).includes('Biscuit'))
+    const draftView = await (await get(`/api/recognition/hires/${hireA.id}`, recog)).text()
+    check('recognition: a draft is not readable', JSON.parse(draftView).questionnaire === null && !leaks(draftView)
+      && (await get(`/api/recognition/hires/${hireA.id}/pdf`, recog)).status === 404)
+
+    // Submit once; then locked
+    check('gtky: submit', (await post(API, { action: 'submit', answers: fullAnswers() }, hireA)).status === 200)
+    check('gtky: a second submit → 409', (await post(API, { action: 'submit', answers: fullAnswers() }, hireA)).status === 409)
+    check('gtky: a save after submitting → 409', (await post(API, { action: 'save', answers: { funFact: 'changed' } }, hireA)).status === 409)
+    const after = await (await get(API, hireA)).json()
+    check('gtky: after sending, the hire gets the state only, no answers', after.state === 'submitted' && after.answers === null && !leaks(JSON.stringify(after)))
+    const locked = await admin.from('getting_to_know_you').update({ answers: {} }).eq('user_id', hireA.id)
+    check('gtky: the database refuses any change to a sent row', locked.error?.code === '55000')
+
+    // Completion, the 5-item count, the ring and reminders are unchanged
+    const statusAfter = await (await get('/api/newhire/status', hireA)).json()
+    check('gtky: the 5-item count and completion are unchanged', statusAfter.submission?.sent === statusBefore.submission?.sent
+      && statusAfter.submission?.total === 5 && statusAfter.submission?.complete === statusBefore.submission?.complete)
+    check('checklist: questionnaire shows as sent', statusAfter.gettingToKnowYou?.state === 'submitted')
+    check('reminders: the hire\'s reminder facts are unchanged', JSON.stringify((await loadSnapshot(admin, { hireIds: [hireA.id] })).hires) === snapBefore)
+    const welcomeAfter = await (await get('/newhire/welcome', hireA)).text()
+    const ring = (html: string) => /(\d+) of (\d+) onboarding items complete/.exec(html)?.slice(1).join('/')
+    check('welcome: the optional row is marked sent, the ring is unchanged', optionalFlag(welcomeAfter) === 'true'
+      && ring(welcomeAfter) === ring(welcomeBefore) && !!ring(welcomeAfter)?.endsWith('/5'))
+
+    // HR: status only; never the answers
+    check('HR: the recognition list → 403', (await get('/api/recognition/hires', hr)).status === 403)
+    check('HR: a questionnaire → 403', (await get(`/api/recognition/hires/${hireA.id}`, hr)).status === 403)
+    check('HR: the PDF → 403', (await get(`/api/recognition/hires/${hireA.id}/pdf`, hr)).status === 403)
+    const hrDetail = await (await get(`/api/hr/hires/${hireA.id}`, hr)).text()
+    check('HR: the hire record has the sent date and no answers', hrDetail.includes('"getting_to_know_you_sent_at":"') && !leaks(hrDetail))
+    check('recognition: no session → 401', (await get('/api/recognition/hires')).status === 401
+      && (await get(`/api/recognition/hires/${hireA.id}/pdf`)).status === 401)
+    check('recognition: a new hire → 401/403', [401, 403].includes((await get('/api/recognition/hires', hireA)).status))
+
+    // The recognition role: list, view, PDF
+    type ListRow = { hire_id: string; name: string; questionnaire: string }
+    const listText = await (await get('/api/recognition/hires?limit=100&q=Gtky', recog)).text()
+    const list = JSON.parse(listText) as { rows?: ListRow[] }
+    check('recognition: list marks the sent questionnaire (no answers)', !!list.rows?.some(r =>
+      r.hire_id === hireA.id && r.name === 'Selftest Gtkya Hire' && r.questionnaire === 'sent')
+      && list.rows?.find(r => r.hire_id === hireB.id)?.questionnaire === 'not_sent' && !leaks(listText))
+    check('recognition: list size is capped', (await get('/api/recognition/hires?limit=101', recog)).status === 400)
+    const detail = await (await get(`/api/recognition/hires/${hireA.id}`, recog)).json()
+    const answers = detail.questionnaire?.answers
+    check('recognition: every answer on the hire page, Question 3 decrypted', answers?.importantPeople === 'Partner Alex and a dog called Biscuit'
+      && answers?.brands?.join('|') === 'Nike|Other' && detail.name === 'Selftest Gtkya Hire' && !!detail.questionnaire?.submitted_at)
+    check('recognition: unknown or bad ids → 404', (await get(`/api/recognition/hires/${randomUUID()}`, recog)).status === 404
+      && (await get('/api/recognition/hires/not-a-uuid', recog)).status === 404
+      && (await get(`/api/recognition/hires/${randomUUID()}/pdf`, recog)).status === 404)
+    const pdfRes = await get(`/api/recognition/hires/${hireA.id}/pdf`, recog)
+    const pdfBytes = Buffer.from(await pdfRes.arrayBuffer())
+    check('recognition: PDF made on request', pdfRes.status === 200 && pdfRes.headers.get('content-type') === 'application/pdf'
+      && /attachment; filename="Getting-to-know-you-Selftest-Gtkya-Hire\.pdf"/.test(pdfRes.headers.get('content-disposition') ?? '')
+      && pdfBytes.subarray(0, 5).toString('latin1') === '%PDF-' && pdfBytes.toString('latin1').includes('Biscuit'))
+
+    // Audit: submit, view, download and the list; never an answer
+    const { data: audits } = await admin.from('audit_log').select('message').in('user_id', [hireA.id, recog.id])
+    const msgs = (audits ?? []).map(a => a.message)
+    check('audit: submit, view, download and list each recorded', msgs.some(m => m.includes('submitted the getting to know you questionnaire'))
+      && msgs.some(m => m.includes('viewed the getting to know you questionnaire')) && msgs.some(m => m.includes('downloaded the getting to know you questionnaire'))
+      && msgs.some(m => m.includes('opened the new hires list')))
+    check('audit: no answer content in any entry', !msgs.some(leaks) && !msgs.some(m => /\bsam\b|nike|gift cards/i.test(m)))
+
+    // Emails: queued once each, no answers, no address in the row
+    await queueNotification({ template: 'recognition_new_hire', hireId: hireA.id, payload: {} })
+    await queueNotification({ template: 'recognition_new_hire', hireId: hireA.id, payload: {} })
+    const { data: outbox } = await admin.from('notification_outbox').select('*').eq('newhire_id', hireA.id)
+      .in('template', ['recognition_new_hire', 'recognition_questionnaire_submitted'])
+    const count = (t: string) => (outbox ?? []).filter(r => r.template === t).length
+    check('emails: each recognition notice queued once', count('recognition_new_hire') === 1 && count('recognition_questionnaire_submitted') === 1)
+    const rowsText = JSON.stringify(outbox ?? [])
+    check('emails: no address and no answers in the outbox rows', !/@/.test(rowsText) && !leaks(rowsText)
+      && (outbox ?? []).every(r => JSON.stringify(r.payload) === '{}' && (r.audience as string[]).join() === 'recognition'))
+
+    // Deleting the profile removes the questionnaire (and nothing blocks the delete)
+    const del = await admin.auth.admin.deleteUser(hireA.id)
+    const { count: left } = await admin.from('getting_to_know_you').select('user_id', { count: 'exact', head: true }).eq('user_id', hireA.id)
+    check('deletion: removing the hire removes the questionnaire', !del.error && left === 0)
+    if (!del.error) users.splice(users.indexOf(hireA.id), 1)
+  } catch {
+    check('questionnaire server checks ran to the end', false)
+  } finally {
+    for (const id of users) await admin.auth.admin.deleteUser(id)
+    console.log(`(temporary questionnaire accounts removed: ${users.length})`)
+  }
+}
+
+// ── Recognition new hires: no time window, birthday, approval stage, name search, unlock ──
+
+// "YYYY-MM-DD" plus (or minus) whole days, for the test hires' start dates
+const addDays = (ymd: string, days: number) => {
+  const [y, m, d] = ymd.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d) + days * 86_400_000).toISOString().slice(0, 10)
+}
+
+function testRecognitionWindow() {
+  // No time window anywhere: no day counts, no "No longer available", no window helpers
+  const files = ['lib/recognition-hires.ts', 'lib/recognition-hires-server.ts', 'app/api/recognition/hires/route.ts',
+    'app/api/recognition/hires/[id]/route.ts', 'app/api/recognition/unlock/request/route.ts',
+    'app/recognition/dashboard/NewHiresPanel.tsx', 'app/recognition/hires/[id]/page.tsx']
+  const src = files.map(f => readFileSync(f, 'utf8')).join('\n')
+  check('no window: no day limits, "No longer available" state or window helpers', !/RECOGNITION_DAYS|No longer available|stage === 'unavailable'|unavailable:|visibleToRecognition|recognitionCutoffs|inWindow/.test(src))
+
+  // Name search: names only
+  const ok = (q: string) => q.length <= NAME_SEARCH_MAX && NAME_SEARCH_PATTERN.test(q)
+  check('search: names with accents, apostrophes, hyphens and periods are accepted', ok('Zoë O’Neil-Smith Jr.') && ok("D'Arcy") && ok(''))
+  check('search: wildcards, filter syntax, digits and HTML refused', !ok('%') && !ok('_') && !ok('*') && !ok('a,b') && !ok('a(b)')
+    && !ok('\\') && !ok('1987') && !ok('<b>') && !ok('a.eq.b,'))
+  check(`search: at most ${NAME_SEARCH_MAX} characters`, ok('a'.repeat(NAME_SEARCH_MAX)) && !ok('a'.repeat(NAME_SEARCH_MAX + 1)))
+
+  check('birthday: month and day only', birthdayMonthDay('1987-06-09') === 'June 9' && birthdayMonthDay('2001-12-31') === 'December 31')
+  check('birthday: never the year', !(birthdayMonthDay('1987-06-09') ?? '').includes('1987'))
+  check('birthday: missing or malformed → nothing', birthdayMonthDay(null) === null && birthdayMonthDay('') === null
+    && birthdayMonthDay('1987-13-01') === null && birthdayMonthDay('June 9 1987') === null)
+  check('address: ready only with street, city, province and postal code', addressComplete({ street: 'a', city: 'b', province: 'Ontario', postal_code: 'L6J 1A1' })
+    && !addressComplete({ street: 'a', city: '', province: 'Ontario', postal_code: 'L6J 1A1' }) && !addressComplete(null))
+  check('address: the empty label', NOT_PROVIDED === 'Not provided yet')
+
+  // HR approval of Personal Info decides the address stage
+  const at = '2026-11-01T14:00:00.000Z'
+  check('stage: nothing submitted → waiting for the hire', personalInfoStage(null) === 'waiting_hire'
+    && personalInfoStage({ form_status: 'pending', submitted_at: null }) === 'waiting_hire')
+  check('stage: submitted, in review or moved back to pending → waiting for HR', personalInfoStage({ form_status: 'review', submitted_at: at }) === 'waiting_hr'
+    && personalInfoStage({ form_status: 'pending', submitted_at: at }) === 'waiting_hr')
+  check('stage: flagged → waiting for HR', personalInfoStage({ form_status: 'flagged', submitted_at: at }) === 'waiting_hr')
+  check('stage: approved → ready', personalInfoStage({ form_status: 'approved', submitted_at: at }) === 'ready')
+  check('stage: list labels', ADDRESS_STAGE_LABEL.ready === 'Ready' && ADDRESS_STAGE_LABEL.waiting_hire === 'Waiting for hire'
+    && ADDRESS_STAGE_LABEL.waiting_hr === 'Waiting for HR' && Object.keys(ADDRESS_STAGE_LABEL).length === 3)
+  check('stage: page messages', ADDRESS_STAGE_MESSAGE.waiting_hire === 'Waiting for the new hire to complete Personal Info.'
+    && ADDRESS_STAGE_MESSAGE.waiting_hr === 'Waiting for HR to approve Personal Info before you can see this.'
+    && Object.keys(ADDRESS_STAGE_MESSAGE).length === 2)
+}
+
+async function testRecognitionUnlock() {
+  if (!process.env.AUTH_SIGNING_SECRET) {
+    console.log('INFO  recognition unlock checks skipped (run with --env-file=.env.local)')
+    return
+  }
+  const user = randomUUID(), other = randomUUID()
+  const binding = 'a'.repeat(64), otherBinding = 'b'.repeat(64)
+  const now = Date.now()
+  const { value } = await signUnlock(user, binding, now)
+  check('unlock: valid right away', (await readUnlock(value, user, binding, now)).valid)
+  check('unlock: still valid one second before 30 minutes', (await readUnlock(value, user, binding, now + (RECOGNITION_UNLOCK_SECONDS - 1) * 1000)).valid)
+  check('unlock: expires after 30 minutes', !(await readUnlock(value, user, binding, now + RECOGNITION_UNLOCK_SECONDS * 1000)).valid)
+  check('unlock: another user cannot use it', !(await readUnlock(value, other, binding, now)).valid)
+  check('unlock: another sign-in session cannot use it', !(await readUnlock(value, user, otherBinding, now)).valid)
+  check('unlock: no session → refused', !(await readUnlock(value, user, null, now)).valid)
+  const [, exp, sig] = value.split('.')
+  check('unlock: a changed expiry is refused', !(await readUnlock(`v1.${Number(exp) + 600}.${sig}`, user, binding, now)).valid)
+  const future = await signUnlock(user, binding, now + 3_600_000)
+  check('unlock: never longer than 30 minutes from now', !(await readUnlock(future.value, user, binding, now)).valid)
+  check('unlock: garbage refused', !(await readUnlock('v1.x.y', user, binding, now)).valid && !(await readUnlock(undefined, user, binding, now)).valid)
+  check('unlock: session binding is the otp_session signature', sessionBinding(`v1.${user}.123.${'c'.repeat(64)}`) === 'c'.repeat(64) && sessionBinding('junk') === null)
+}
+
+async function testRecognitionHiresServer() {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.AUTH_SIGNING_SECRET || !process.env.ENCRYPTION_KEY) {
+    console.log('INFO  recognition new hires server checks skipped (run with --env-file=.env.local)')
+    return
+  }
+  const mode = process.env.EMAIL_MODE?.trim().toLowerCase()
+  if (mode !== 'console' && mode !== 'test') {
+    console.log('INFO  recognition new hires server checks skipped: set EMAIL_MODE=console (or test) for the app and this script')
+    return
+  }
+  const admin = createServiceClient()
+  if ((await admin.from('getting_to_know_you').select('user_id').limit(1)).error) {
+    console.log('INFO  recognition new hires server checks skipped: run 20261118_getting_to_know_you.sql first')
+    return
+  }
+  const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+    console.log('INFO  the app is not running: recognition new hires server checks skipped (start it and run again)')
+    return
+  }
+
+  const runId = randomBytes(5).toString('hex')
+  const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+  const users: string[] = []
+  type Who = { id: string; cookie: string; otp: string }
+  async function makeUser(role: 'newhire' | 'hr' | 'recognition' | 'stakeholder' | 'payroll', label: string, fullName: string): Promise<Who> {
+    const email = `selftest-rchire-${label}-${runId}@example.com`
+    const password = randomBytes(24).toString('base64url')
+    const { data: u, error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { role, roles: [role] }, user_metadata: { full_name: fullName },
+    })
+    if (error || !u.user) throw new Error('could not create a temporary account')
+    users.push(u.user.id)
+    await admin.from('profiles').update({ role, roles: [role], full_name: fullName }).eq('id', u.user.id)
+    const client = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { data: signedIn } = await client.auth.signInWithPassword({ email, password })
+    if (!signedIn.session) throw new Error('could not sign in a temporary account')
+    const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+    const chunks = value.match(/.{1,3180}/g) ?? []
+    const parts = chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)
+    const otp = role !== 'newhire' ? await signOtpSession(u.user.id) : ''
+    if (otp) parts.push(`${OTP_SESSION_COOKIE}=${otp}`)
+    return { id: u.user.id, cookie: parts.join('; '), otp }
+  }
+  const get  = (path: string, who?: Who, extra = '') => fetch(`${base}${path}`, {
+    headers: who ? { Cookie: who.cookie + extra } : extra ? { Cookie: extra.replace(/^; /, '') } : {}, redirect: 'manual',
+  })
+  const post = (path: string, body: unknown, who?: Who) => fetch(`${base}${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(who ? { Cookie: who.cookie } : {}) }, body: JSON.stringify(body),
+  })
+  const LIST = '/api/recognition/hires'
+  const DETAIL_KEYS = ['name', 'preferred_name', 'start_date', 'address_stage', 'address_ready', 'birthday_ready', 'questionnaire',
+    'unlocked_until', 'address', 'birthday']
+  // Values that must never leave the server through these routes (birth year, phone, emergency
+  // contact, personal email, HR's flag note), and the address and birthday that need approval + unlock
+  const NEVER = ['1987', '4165550199', '416-555-0199', '(416) 555-0199', 'Zelda Emergencyname', '6475550123', 'selftest-personal-', 'Flagnote']
+  const LOCKED = ['77 Welcome Lane', 'Packageville', 'L6J 1A1', 'June 9']
+  const has = (text: string, words: string[]) => words.some(w => text.includes(w))
+  const shows = (t: string) => has(t, LOCKED) || t.includes('"address"') || t.includes('"birthday"') || t.includes('"unlocked_until"')
+
+  try {
+    const recog = await makeUser('recognition', 'rc', 'Selftest Rchire Recognition')
+    const hr    = await makeUser('hr', 'hr', 'Selftest Rchire Hr')
+    const stake = await makeUser('stakeholder', 's', 'Selftest Rchire Stake')
+    const pay   = await makeUser('payroll', 'p', 'Selftest Rchire Payroll')
+    const hireA = await makeUser('newhire', 'a', 'Selftest Rchirea Hire')   // Personal Info submitted (review → approved → flagged → approved)
+    const hireB = await makeUser('newhire', 'b', 'Selftest Rchireb Hire')   // nothing submitted
+    const hireC = await makeUser('newhire', 'c', 'Selftest Rchirec Hire')   // started 200 days ago, no questionnaire: still listed, reveals once approved
+    const hireE = await makeUser('newhire', 'e', 'Selftest Rchiree Hire')   // no start date, created 400 days ago: still listed
+    const hireF = await makeUser('newhire', 'f', 'Selftest Rchiref Hire')   // started 200 days ago, sent a questionnaire
+    const today = torontoDate(new Date())
+    await admin.from('profiles').update({ start_date: addDays(today, 14) }).eq('id', hireA.id)
+    await admin.from('profiles').update({ start_date: null }).eq('id', hireB.id)
+    await admin.from('profiles').update({ start_date: addDays(today, -200) }).eq('id', hireC.id)
+    await admin.from('profiles').update({ start_date: null, created_at: new Date(Date.now() - 400 * 86_400_000).toISOString() } as never).eq('id', hireE.id)
+    await admin.from('profiles').update({ start_date: addDays(today, -200) }).eq('id', hireF.id)
+
+    const personal = (id: string, last: string, status: string) => admin.from('personal_info').insert({
+      user_id: id, first_name: 'Selftest', last_name: last,
+      date_of_birth: encrypt('1987-06-09'), phone: encrypt('4165550199'), personal_email: `selftest-personal-${runId}@example.com`,
+      street: encrypt('77 Welcome Lane'), city: encrypt('Packageville'), province: 'Ontario', postal_code: encrypt('L6J 1A1'),
+      emergency_name: encrypt('Zelda Emergencyname'), emergency_relationship: 'Friend', emergency_phone: encrypt('6475550123'),
+      phone_choice: null, work_phone_platform: null, personal_phone: null, form_status: status, flag_reason: null,
+      submitted_at: new Date().toISOString(),
+    } as never)
+    const setStatus = (id: string, status: string, flag: string | null = null) =>
+      admin.from('personal_info').update({ form_status: status, flag_reason: flag } as never).eq('user_id', id)
+    if ((await personal(hireA.id, 'Rchirea', 'review')).error || (await personal(hireC.id, 'Rchirec', 'review')).error
+      || (await personal(hireF.id, 'Rchiref', 'review')).error) {
+      throw new Error('could not add personal info')
+    }
+    await admin.from('getting_to_know_you').insert({
+      user_id: hireF.id, status: 'submitted', answers: { preferredName: 'Effie', funFact: 'x' }, important_people_enc: null,
+      submitted_at: new Date().toISOString(),
+    } as never)
+
+    // Who may use the routes
+    const detailA = `${LIST}/${hireA.id}`
+    check('rc hires: no session → 401', (await get(LIST)).status === 401 && (await get(detailA)).status === 401
+      && (await post('/api/recognition/unlock/request', { group: 'recognition' })).status === 401
+      && (await post('/api/recognition/unlock/verify', { group: 'recognition', code: '123456' })).status === 401)
+    check('rc hires: HR → 403', (await get(LIST, hr)).status === 403 && (await get(detailA, hr)).status === 403
+      && (await post('/api/recognition/unlock/request', { group: 'recognition' }, hr)).status === 403)
+    check('rc hires: stakeholder and payroll → 403', (await get(LIST, stake)).status === 403 && (await get(detailA, pay)).status === 403)
+    check('rc hires: a new hire → 401/403', [401, 403].includes((await get(detailA, hireA)).status))
+
+    // A valid unlock (29 minutes old), and forged, expired and other-session ones
+    const binding = sessionBinding(recog.otp)!
+    const valid = `; ${RECOGNITION_UNLOCK_COOKIE}=${(await signUnlock(recog.id, binding, Date.now() - (RECOGNITION_UNLOCK_SECONDS - 60) * 1000)).value}`
+    const forged = `; ${RECOGNITION_UNLOCK_COOKIE}=v1.${Math.floor(Date.now() / 1000) + 600}.${'0'.repeat(64)}`
+    const expired = `; ${RECOGNITION_UNLOCK_COOKIE}=${(await signUnlock(recog.id, binding, Date.now() - (RECOGNITION_UNLOCK_SECONDS + 5) * 1000)).value}`
+    const otherSession = `; ${RECOGNITION_UNLOCK_COOKIE}=${(await signUnlock(recog.id, 'f'.repeat(64))).value}`
+
+    // The list: the window, the questionnaire exception, the labels, nothing else
+    type Row = Record<string, unknown> & { hire_id: string }
+    const listRows = async () => {
+      const text = await (await get(`${LIST}?limit=100&q=Rchire`, recog)).text()
+      return { text, rows: (JSON.parse(text) as { rows?: Row[] }).rows ?? [] }
+    }
+    const first = await listRows()
+    const row = (id: string, rows = first.rows) => rows.find(r => r.hire_id === id)
+    check('rc list: every new hire is listed, however old', !!row(hireA.id) && !!row(hireB.id) && !!row(hireC.id) && !!row(hireE.id) && !!row(hireF.id))
+    check('rc list: a hire who started 200 days ago and one created 400 days ago stay listed', !!row(hireC.id) && !!row(hireE.id))
+    check('rc list: staff accounts are never listed', !row(recog.id) && !row(hr.id))
+    check('rc list: Personal Info submitted, not approved → Waiting for HR; nothing submitted → Waiting for hire',
+      row(hireA.id)?.address === 'waiting_hr' && row(hireB.id)?.address === 'waiting_hire' && row(hireB.id)?.start_date === null
+      && row(hireA.id)?.questionnaire === 'not_sent')
+    // The whole list, every page, to check the order across it
+    const everyone: Row[] = []
+    for (let off = 0; ; off += 100) {
+      const page = await (await get(`${LIST}?limit=100&offset=${off}`, recog)).json() as { rows: Row[]; hasMore: boolean }
+      everyone.push(...page.rows)
+      if (!page.hasMore || off > 5000) break
+    }
+    const order = everyone.map(r => r.hire_id)
+    const pos = (id: string) => order.indexOf(id)
+    check('rc list: upcoming starts first, then past starts, then no start date newest first', pos(hireA.id) >= 0
+      && pos(hireA.id) < pos(hireC.id) && pos(hireC.id) < pos(hireB.id) && pos(hireB.id) < pos(hireE.id))
+    const dated = everyone.filter(r => typeof r.start_date === 'string').map(r => r.start_date as string)
+    const upcoming = dated.filter(d => d >= today), past = dated.filter(d => d < today)
+    check('rc list: upcoming soonest first, past most recent first, no gaps between groups',
+      upcoming.every((d, i) => i === 0 || upcoming[i - 1] <= d) && past.every((d, i) => i === 0 || past[i - 1] >= d)
+      && dated.join() === [...upcoming, ...past].join() && everyone.slice(dated.length).every(r => r.start_date === null))
+    check('rc list: paging is 25 by default', (await (await get(LIST, recog)).json() as { rows: Row[] }).rows.length <= 25)
+    // Page N of the panel is offset (N-1)*25: page 2 continues page 1 exactly, with no repeats
+    type PageBody = { rows: Row[]; total: number; hasMore: boolean }
+    const p1 = await (await get(`${LIST}?offset=0&limit=25`, recog)).json() as PageBody
+    const p2 = await (await get(`${LIST}?offset=25&limit=25`, recog)).json() as PageBody
+    check('rc pages: page 2 follows page 1 in the full order, no repeats', p1.total === everyone.length
+      && [...p1.rows, ...p2.rows].map(r => r.hire_id).join() === order.slice(0, 50).join())
+    check('rc pages: the last page holds the remainder', everyone.length <= 25
+      || ((await (await get(`${LIST}?offset=${Math.floor((everyone.length - 1) / 25) * 25}&limit=25`, recog)).json() as PageBody).rows.length
+        === everyone.length - Math.floor((everyone.length - 1) / 25) * 25))
+    const panel = readFileSync('app/recognition/dashboard/NewHiresPanel.tsx', 'utf8')
+    check('rc pages: the panel shows 25 per page, keeps page and search in the address, a new search starts at page 1',
+      /const PAGE_SIZE = 25\b/.test(panel) && /useSearchParams\(\)/.test(panel) && /setUrl\(\{ q: term, page: 1 \}/.test(panel)
+      && /total > PAGE_SIZE/.test(panel) && /page > 1 &&/.test(panel) && /page < pages &&/.test(panel))
+    check('rc list: only name, start date and the two labels', first.rows.every(r => Object.keys(r).sort().join(',') === 'address,hire_id,name,questionnaire,start_date'))
+    check('rc list: never an address, birthday or other personal field', !has(first.text, NEVER) && !has(first.text, LOCKED))
+    check('rc list: size is capped', (await get(`${LIST}?limit=101`, recog)).status === 400)
+
+    // The window on the detail route
+    check('rc detail: old hires still open (200 days after start; 400 days since created)', (await get(`${LIST}/${hireC.id}`, recog)).status === 200
+      && (await get(`${LIST}/${hireE.id}`, recog)).status === 200)
+    check('rc detail: unknown, bad and staff ids → 404', (await get(`${LIST}/${randomUUID()}`, recog)).status === 404
+      && (await get(`${LIST}/not-a-uuid`, recog)).status === 404 && (await get(`${LIST}/${hr.id}`, recog)).status === 404)
+    const fText = await (await get(`${LIST}/${hireF.id}`, recog, valid)).text()
+    const fDetail = JSON.parse(fText) as Record<string, unknown> & { questionnaire?: { answers?: Record<string, unknown> } | null }
+    check('rc detail: an old hire with a questionnaire opens; not approved → nothing shown even unlocked',
+      fDetail.address_stage === 'waiting_hr' && fDetail.questionnaire?.answers?.preferredName === 'Effie' && fDetail.preferred_name === 'Effie'
+      && !shows(fText) && !has(fText, NEVER))
+
+    // Not approved (in review): no address and no birthday, even with a valid unlock
+    const reviewText = await (await get(detailA, recog)).text()
+    const review = JSON.parse(reviewText) as Record<string, unknown>
+    check('rc detail: name and start date without a code', review.name === 'Selftest Rchirea Hire' && review.start_date === addDays(today, 14))
+    check('rc detail: Personal Info in review → "waiting_hr", nothing on file reported', review.address_stage === 'waiting_hr'
+      && review.address_ready === false && review.birthday_ready === false && !shows(reviewText) && !has(reviewText, NEVER))
+    const reviewUnlocked = await (await get(detailA, recog, valid)).text()
+    check('rc detail: not approved → no address or birthday even with a valid unlock', !shows(reviewUnlocked)
+      && JSON.parse(reviewUnlocked).address_stage === 'waiting_hr')
+    const bUnlocked = await (await get(`${LIST}/${hireB.id}`, recog, valid)).text()
+    check('rc detail: nothing submitted → "waiting_hire", nothing even with a valid unlock', JSON.parse(bUnlocked).address_stage === 'waiting_hire' && !shows(bUnlocked))
+
+    // A code request while no hire in the window is approved: refused, no code made, no email
+    if ((await anyApprovedHire(admin)) === false) {
+      const { count: codesBefore } = await admin.from('reveal_codes').select('id', { count: 'exact', head: true }).eq('hr_user_id', recog.id)
+      const refused = await post('/api/recognition/unlock/request', { group: 'recognition' }, recog)
+      const { count: codesAfter } = await admin.from('reveal_codes').select('id', { count: 'exact', head: true }).eq('hr_user_id', recog.id)
+      check('rc code: no approved hire → request refused, no code made or sent', refused.status === 409 && (codesBefore ?? 0) === (codesAfter ?? 0)
+        && !('devCode' in (await refused.json())))
+    } else {
+      console.log('INFO  live "no approved hire" request skipped: another new hire already has approved Personal Info')
+    }
+    // The route asks before any code is made
+    const reqSrc = readFileSync('app/api/recognition/unlock/request/route.ts', 'utf8')
+    check('rc code: the request route refuses (409) before making or sending a code', reqSrc.indexOf('anyApprovedHire(admin') > 0
+      && reqSrc.indexOf('anyApprovedHire(admin') < reqSrc.indexOf('issueRevealCode(admin') && /if \(!approved\)[\s\S]{0,400}status: 409/.test(reqSrc))
+
+    // HR approves: hidden behind the code; then shown with a valid unlock
+    await setStatus(hireA.id, 'approved')
+    const lockedText = await (await get(detailA, recog)).text()
+    const locked = JSON.parse(lockedText) as Record<string, unknown>
+    check('rc detail approved, without a code: "ready", on file, values absent', locked.address_stage === 'ready'
+      && locked.address_ready === true && locked.birthday_ready === true && !shows(lockedText) && !has(lockedText, NEVER))
+    check('rc list: approved → Ready', row(hireA.id, (await listRows()).rows)?.address === 'ready')
+    check('rc code: the approved-hire check sees an approved hire', (await anyApprovedHire(admin)) === true)
+    let hidden = true
+    for (const extra of [forged, expired, otherSession]) if (shows(await (await get(detailA, recog, extra)).text())) hidden = false
+    check('rc detail: a forged, expired (over 30 minutes) or other-session unlock shows nothing', hidden)
+
+    const openText = await (await get(detailA, recog, valid)).text()
+    const open = JSON.parse(openText) as Record<string, unknown> & { address?: Record<string, string> | null }
+    check('rc detail unlocked: the mailing address', open.address?.street === '77 Welcome Lane' && open.address?.city === 'Packageville'
+      && open.address?.province === 'Ontario' && open.address?.postal_code === 'L6J 1A1' && typeof open.unlocked_until === 'string')
+    check('rc detail unlocked: birthday is month and day only', open.birthday === 'June 9' && !openText.includes('1987'))
+    check('rc detail unlocked: no phone, emergency contact, personal email or other field', !has(openText, NEVER)
+      && Object.keys(open).every(k => DETAIL_KEYS.includes(k))
+      && Object.keys(open.address ?? {}).sort().join(',') === 'city,postal_code,province,street')
+    check('rc detail: another user cannot use the unlock', (await get(detailA, hr, valid)).status === 403)
+
+    // HR flags it again: back to waiting at once, during the unlock, with no flag note
+    await setStatus(hireA.id, 'flagged', 'Flagnote secret reason')
+    const flaggedText = await (await get(detailA, recog, valid)).text()
+    check('rc detail: flagged after approval → hidden at once, even unlocked', JSON.parse(flaggedText).address_stage === 'waiting_hr'
+      && !shows(flaggedText) && !flaggedText.includes('Flagnote'))
+    const flaggedList = await listRows()
+    check('rc list: flagged → Waiting for HR, no flag note', row(hireA.id, flaggedList.rows)?.address === 'waiting_hr' && !flaggedList.text.includes('Flagnote'))
+    await setStatus(hireA.id, 'approved')
+
+    // Old hires (started 200 days ago) reveal once HR approves, like any other
+    await setStatus(hireC.id, 'approved')
+    await setStatus(hireF.id, 'approved')
+    const cOpen = await (await get(`${LIST}/${hireC.id}`, recog, valid)).json() as Record<string, unknown> & { address?: Record<string, string> | null }
+    const fOpen = await (await get(`${LIST}/${hireF.id}`, recog, valid)).json() as Record<string, unknown> & { address?: Record<string, string> | null }
+    check('rc old hire: started 200 days ago, approved → reveals with the unlock', cOpen.address_stage === 'ready'
+      && cOpen.address?.street === '77 Welcome Lane' && cOpen.birthday === 'June 9' && fOpen.address?.city === 'Packageville')
+    const cLocked = await (await get(`${LIST}/${hireC.id}`, recog)).text()
+    check('rc old hire: still hidden without the unlock', JSON.parse(cLocked).address_stage === 'ready' && !shows(cLocked))
+
+    // Name search: on the server, names only, never address or birthday data
+    const search = async (q: string, extra = '', more = '') => {
+      const res = await get(`${LIST}?q=${encodeURIComponent(q)}${more}`, recog, extra)
+      const text = await res.text()
+      return { status: res.status, text, body: res.ok ? JSON.parse(text) as { rows: Row[]; total: number; hasMore: boolean } : null }
+    }
+    const names = (rows: Row[]) => rows.map(r => String(r.name).toLowerCase())
+    const one = await search('Rchirea')
+    check('rc search: finds the hire by part of the name', !!one.body && one.body.rows.some(r => r.hire_id === hireA.id)
+      && names(one.body.rows).every(n => n.includes('rchirea')) && !one.body.rows.some(r => r.hire_id === hireB.id))
+    const all = await search('rchire', valid)
+    const ours = [hireA.id, hireB.id, hireC.id, hireE.id, hireF.id]
+    check('rc search: case-insensitive, every match is a name match', !!all.body && ours.every(id => all.body!.rows.some(r => r.hire_id === id))
+      && names(all.body.rows).every(n => n.includes('rchire')))
+    let addressHits = 0
+    for (const q of ['Packageville', 'Welcome Lane', 'June', 'Zelda', 'Effie', 'Sammy']) {
+      const r = await search(q, valid)
+      if (!r.body || r.body.rows.some(row => ours.includes(row.hire_id))) addressHits++
+      if (r.body && !names(r.body.rows).every(n => n.includes(q.toLowerCase()))) addressHits++
+    }
+    check('rc search: address, birthday, emergency contact and answers are never matched', addressHits === 0)
+    check('rc search: results carry the list fields only, never an address or birthday (even unlocked)', !!all.body
+      && all.body.rows.every(r => Object.keys(r).sort().join(',') === 'address,hire_id,name,questionnaire,start_date')
+      && !has(all.text, LOCKED) && !has(all.text, NEVER))
+    const paged = await search('Rchire', '', '&limit=2')
+    const paged2 = await search('Rchire', '', '&limit=2&offset=2')
+    check('rc search: pages like the list', paged.body?.rows.length === 2 && paged.body.hasMore && paged.body.total >= 5
+      && paged2.body?.rows.length === 2 && !paged2.body.rows.some(r => paged.body!.rows.some(p => p.hire_id === r.hire_id)))
+    const bad = await Promise.all(['%', '_', '*', 'a,b', 'a(b)', '<b>x</b>', '1987', 'x'.repeat(NAME_SEARCH_MAX + 1)].map(q => search(q)))
+    check('rc search: wildcards, filter syntax, digits, HTML and over-long text → 400', bad.every(r => r.status === 400))
+    check('rc search: unknown query keys → 400', (await get(`${LIST}?q=a&street=x`, recog)).status === 400)
+    check('rc search: HR → 403, no session → 401', (await get(`${LIST}?q=Rchire`, hr)).status === 403 && (await get(`${LIST}?q=Rchire`)).status === 401)
+
+    // A sent questionnaire: preferred name and answers on the same page
+    await admin.from('getting_to_know_you').insert({
+      user_id: hireA.id, status: 'submitted', answers: { preferredName: 'Sammy', funFact: 'x' }, important_people_enc: null,
+      submitted_at: new Date().toISOString(),
+    } as never)
+    const withQ = await (await get(detailA, recog)).json() as Record<string, unknown> & { questionnaire?: { answers?: Record<string, unknown> } | null }
+    check('rc detail: preferred name and the questionnaire on the hire page', withQ.preferred_name === 'Sammy'
+      && withQ.questionnaire?.answers?.funFact === 'x')
+    check('rc list: questionnaire now Sent', row(hireA.id, (await listRows()).rows)?.questionnaire === 'sent')
+
+    // The old questionnaire page sends the reader to the hire page
+    const old = await get(`/recognition/questionnaires/${hireA.id}`, recog)
+    check('rc: the old questionnaire URL reaches the hire page', [303, 307, 308].includes(old.status)
+      && (old.headers.get('location') ?? '').endsWith(`/recognition/hires/${hireA.id}`))
+
+    // The PDF: the answers only, never the address or birthday (even with an unlock in place)
+    const pdfRes = await get(`${LIST}/${hireA.id}/pdf`, recog, valid)
+    const pdfText = Buffer.from(await pdfRes.arrayBuffer()).toString('latin1')
+    check('rc PDF: made from the answers, no address or birthday', pdfRes.status === 200 && pdfText.startsWith('%PDF-')
+      && pdfText.includes('Sammy') && !has(pdfText, LOCKED) && !has(pdfText, NEVER) && !/\bJune\b/.test(pdfText))
+    check('rc PDF: HR → 403, outside the window still opens with a questionnaire', (await get(`${LIST}/${hireA.id}/pdf`, hr)).status === 403
+      && (await get(`${LIST}/${hireF.id}/pdf`, recog)).status === 200)
+
+    // The emailed code (needs 20261119_recognition_unlock.sql)
+    const issue = async (code: string) => (await admin.rpc('issue_reveal_code', {
+      p_hr_user_id: recog.id, p_hire_id: recog.id, p_group: 'recognition',
+      p_code_hash: await hashRevealCode(recog.id, recog.id, 'recognition', code), p_ttl_seconds: 300,
+    })).data === true
+    const VERIFY = '/api/recognition/unlock/verify'
+    if (!(await issue('111111'))) {
+      console.log('INFO  recognition code checks skipped: run 20261119_recognition_unlock.sql first')
+    } else {
+      check('rc code: bad body → 400', (await post(VERIFY, { group: 'recognition', code: '12345' }, recog)).status === 400
+        && (await post(VERIFY, { group: 'sin', code: '111111' }, recog)).status === 400
+        && (await post(VERIFY, { group: 'recognition', code: '111111', hireId: hireA.id }, recog)).status === 400)
+      check('rc code: a wrong code is refused', (await post(VERIFY, { group: 'recognition', code: '000000' }, recog)).status === 400)
+      const ok = await post(VERIFY, { group: 'recognition', code: '111111' }, recog)
+      const okText = await ok.text()
+      const setCookie = (ok.headers.getSetCookie?.() ?? [ok.headers.get('set-cookie') ?? '']).find(c => c.startsWith(`${RECOGNITION_UNLOCK_COOKIE}=`)) ?? ''
+      check('rc code: the right code unlocks (cookie set, no values in the reply)', ok.status === 200 && !!setCookie
+        && /Path=\/api\/recognition/i.test(setCookie) && /HttpOnly/i.test(setCookie) && /Max-Age=1800/i.test(setCookie) && !has(okText, LOCKED))
+      check('rc code: a used code is refused', (await post(VERIFY, { group: 'recognition', code: '111111' }, recog)).status === 400)
+      const cookie = `; ${setCookie.split(';')[0]}`
+      const viaCode = await (await get(detailA, recog, cookie)).json() as Record<string, unknown>
+      check('rc code: after the code, approved hires show; a hire waiting for Personal Info still shows nothing',
+        (viaCode.address as Record<string, string> | null)?.street === '77 Welcome Lane'
+        && !shows(await (await get(`${LIST}/${hireB.id}`, recog, cookie)).text()))
+      await issue('222222')
+      await admin.from('reveal_codes').update({ expires_at: new Date(Date.now() - 60_000).toISOString() } as never)
+        .eq('hr_user_id', recog.id).eq('grp', 'recognition').eq('used', false)
+      check('rc code: an expired code is refused', (await post(VERIFY, { group: 'recognition', code: '222222' }, recog)).status === 400)
+      const reqStatus = (await post('/api/recognition/unlock/request', { group: 'recognition' }, recog)).status
+      check('rc code: with an approved hire, request answers (sent, or unavailable without email)', [200, 502, 503].includes(reqStatus))
+      check('rc code: request refuses unknown keys', (await post('/api/recognition/unlock/request', { group: 'recognition', hireId: hireA.id }, recog)).status === 400)
+    }
+
+    // Audit: views, the list and every code outcome; never an address, birthday or answer
+    const { data: audits } = await admin.from('audit_log').select('message').in('user_id', [recog.id, hireA.id, hireB.id, hireC.id, hireF.id])
+    const msgs = (audits ?? []).map(a => a.message)
+    check('rc audit: views, questionnaire views, the PDF and the list are recorded', msgs.some(m => m.includes('viewed the welcome package details'))
+      && msgs.some(m => m.includes('(mailing address and birthday shown)')) && msgs.some(m => m.includes('opened the new hires list'))
+      && msgs.some(m => m.includes('viewed the getting to know you questionnaire')) && msgs.some(m => m.includes('downloaded the getting to know you questionnaire')))
+    if (msgs.some(m => m.includes('unlocked mailing addresses and birthdays'))) {
+      check('rc audit: wrong, used, expired and successful codes are recorded', msgs.some(m => m.includes('entered a wrong reveal code for mailing addresses'))
+        && msgs.some(m => m.includes('tried an expired or used reveal code for mailing addresses')))
+    }
+    check('rc audit: no address, birthday, answer, search text or personal field in any entry', !msgs.some(m => has(m, LOCKED) || has(m, NEVER)
+      || m.includes('Sammy') || m.includes('Effie') || /rchire\b|search/i.test(m.replace(/<strong>[^<]*<\/strong>/g, ''))))
+  } catch {
+    check('recognition new hires server checks ran to the end', false)
+  } finally {
+    for (const id of users) await admin.auth.admin.deleteUser(id)
+    console.log(`(temporary recognition accounts removed: ${users.length})`)
+  }
+}
+
 async function main() {
   await testDocumentsCompletion()
   testFormOrder()
@@ -552,6 +1260,13 @@ async function main() {
   testUploadPaths()
   await testUploadTickets()
   await testServerReadsAndUploads()
+  testQuestionnaireValidation()
+  testQuestionnaireNotCounted()
+  testQuestionnaireStorageAndPdf()
+  await testQuestionnaireServer()
+  testRecognitionWindow()
+  await testRecognitionUnlock()
+  await testRecognitionHiresServer()
   testNames()
   testText()
   testEmail()

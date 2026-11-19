@@ -36,6 +36,7 @@ const RECORD_TYPE: Record<RevealGroup, string> = {
   sin:       'Social Insurance Number',
   personal:  'personal details',
   clearance: 'clearance details',
+  recognition: 'mailing addresses and birthdays',
 }
 
 export type IssueResult =
@@ -85,6 +86,8 @@ export type RevealValues =
 
 // Decrypts one group for one hire. null when there is nothing on file or it cannot be decrypted.
 export async function decryptRevealGroup(admin: Admin, hireId: string, group: RevealGroup): Promise<RevealValues | null> {
+  // The recognition unlock reveals nothing by itself (its values come from lib/recognition-hires-server.ts)
+  if (group === 'recognition') return null
   try {
     if (group === 'banking') {
       const { data } = await admin
@@ -150,7 +153,7 @@ export async function auditReveal(
     admin.from('profiles').select('full_name').eq('id', hireId).maybeSingle(),
   ])
   const who  = `<strong>${esc(actor?.full_name ?? actorLabel)}</strong>${roleLabel ? ` (${esc(roleLabel)})` : ''}`
-  const what = group === 'sin' ? 'the SIN' : group === 'clearance' ? 'the clearance details' : group === 'personal' ? 'the personal details' : 'the banking numbers'
+  const what = group === 'recognition' ? 'mailing addresses and birthdays' : group === 'sin' ? 'the SIN' : group === 'clearance' ? 'the clearance details' : group === 'personal' ? 'the personal details' : 'the banking numbers'
   const of   = `<strong>${esc(hire?.full_name ?? 'this hire')}</strong>`
   const message = {
     requested: `${who} requested a reveal code for ${what} of ${of}`,

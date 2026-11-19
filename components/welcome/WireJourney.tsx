@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import { VALUES, STATS, type ValueItem } from '@/lib/career-content'
 import { FORMS_HOME } from '@/lib/routes'
+import { GTKY_HREF } from '@/lib/getting-to-know-you'
 import MiniCircuit from '@/components/career/MiniCircuit'
 import ProgressRing from '@/components/welcome/ProgressRing'
 import { RAIL_W, RAIL_H, RAIL_D, STATION_POINTS, LIT_OFFSETS, pctOf } from '@/components/welcome/wire-geometry'
@@ -38,12 +39,15 @@ const NUMBER_WORDS = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five']
 
 type FocusRequest = { target: 'heading' | 'station'; n: number } | null
 
-export default function WireJourney({ video, aboutShort, aboutFull, steps, doneCount }: {
+export default function WireJourney({ video, aboutShort, aboutFull, steps, doneCount, optionalSent = false }: {
   video:      React.ReactNode
   aboutShort: string
   aboutFull:  React.ReactNode
   steps:      FormStep[]
   doneCount:  number
+  // The optional "Getting to know you" questionnaire: a sixth row on station 5, below a divider.
+  // Never part of the ring, the headline, "N of 5 done" or the step count.
+  optionalSent?: boolean
 }) {
   const [stage, setStage]     = useState(1)
   const [focusReq, setFocusReq] = useState<FocusRequest>(null)
@@ -278,6 +282,13 @@ export default function WireJourney({ video, aboutShort, aboutFull, steps, doneC
                         <span className="wl-form-tag">{STEP_TEXT[s.state]}</span>
                       </li>
                     ))}
+                    <li className={`wl-form wl-form-optional${optionalSent ? ' done' : ''}`}>
+                      <span className="wl-form-dot" aria-hidden="true">{optionalSent ? '✓' : '+'}</span>
+                      <Link href={GTKY_HREF} className="wl-form-name wl-form-link">
+                        Getting to know you <span className="wl-form-opt">Optional</span>
+                      </Link>
+                      <span className="wl-form-tag">{optionalSent ? 'Sent' : 'Optional'}</span>
+                    </li>
                   </ul>
                   <div className="wl-push">
                     <Link href={FORMS_HOME} className="wl-gold-btn">{allDone ? 'View my forms' : 'Continue my forms'} &rarr;</Link>

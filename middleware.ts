@@ -9,7 +9,7 @@ import {
 
 // APIs that require a completed one-time-code sign-in. Every API route also
 // calls requireRole(), which applies the same rule plus the role check.
-const OTP_API_PREFIXES = ['/api/hr', '/api/stakeholder', '/api/payroll', '/api/manager', '/api/project-mgmt', '/api/pm', '/api/clearance']
+const OTP_API_PREFIXES = ['/api/hr', '/api/stakeholder', '/api/payroll', '/api/manager', '/api/project-mgmt', '/api/pm', '/api/clearance', '/api/recognition']
 
 // Same value as SET_PASSWORD_PATH in lib/password-setup.ts (server only, not imported here)
 const SET_PASSWORD_PATH = '/set-password'

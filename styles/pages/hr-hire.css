@@ -273,6 +273,9 @@ button.hh-area:focus-visible { outline: 3px solid var(--color-gold); outline-off
 .hh-formlist-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .hh-formlist-name { font-size: 16px; font-weight: 600; color: var(--color-text); }
 .hh-formlist-date { font-size: 13px; color: var(--color-text-3); }
+/* A status-only row (the optional questionnaire): not a button */
+.hh-formlist-item.hh-formlist-static { cursor: default; }
+.hh-formlist-item.hh-formlist-static:hover { background: var(--color-surface); }
 
 /* Flag note on a flagged form: solid red, white text */
 .hh-flag-note {

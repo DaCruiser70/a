@@ -74,6 +74,7 @@ async function resolveAudience(admin: Admin, audience: Audience, row: Notificati
     }
     case 'payroll':
     case 'clearance':
+    case 'recognition':
       return (await activeAccounts(admin, audience)).map(a => a.email)
     case 'manager': {
       const managerId = typeof payload.managerId === 'string' ? payload.managerId : null

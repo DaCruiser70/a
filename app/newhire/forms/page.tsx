@@ -8,6 +8,7 @@ import '../../../styles/pages/forms.css'
 import type { FormStatus } from '@/types'
 import { ONBOARDING_ITEMS, ONBOARDING_ITEM_TITLES, stepOf, type OnboardingItem } from '@/lib/form-order'
 import { PortalIdentity } from '@/components/ui/PortalName'
+import { GTKY_HREF, type GtkyState } from '@/lib/getting-to-know-you'
 
 // Each item's card. The ORDER and the step numbers come from the shared list (lib/form-order.ts),
 // so the cards, the sidebar and the "next item" logic all follow it.
@@ -60,6 +61,8 @@ export default function FormsPage() {
   const [clearance, setClearance]       = useState<{ required: boolean; status: FormStatus | null }>({ required: false, status: null })
   // What has been sent to HR, derived on the server from the stored form statuses
   const [submission, setSubmission]     = useState<{ sent: number; total: number; complete: boolean } | null>(null)
+  // The optional "Getting to know you" questionnaire: never counted, never part of completion
+  const [gtky, setGtky]                 = useState<GtkyState>('not_started')
 
   useEffect(() => {
     fetch('/api/newhire/status', { cache: 'no-store' })
@@ -69,6 +72,7 @@ export default function FormsPage() {
         setUserName(statusData.name)
         setSubmission(statusData.submission)
         if (statusData.clearance) setClearance(statusData.clearance)
+        if (statusData.gettingToKnowYou?.state) setGtky(statusData.gettingToKnowYou.state)
       })
       .catch(() => {})
       .finally(() => setLoading(false))
@@ -301,6 +305,33 @@ export default function FormsPage() {
               </Link>
             )
           })()}
+
+          {/* Getting to know you: optional, always last, never counted in progress or completion */}
+          <Link href={GTKY_HREF} className={`form-card optional${gtky === 'submitted' ? ' completed' : ''}`} style={{ textDecoration: 'none' }}>
+            <div className={`form-card-step ${gtky === 'submitted' ? 'step-done' : 'step-pending'}`}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                {gtky === 'submitted'
+                  ? <polyline points="20 6 9 17 4 12"/>
+                  : <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/>}
+              </svg>
+            </div>
+            <div className="form-card-content">
+              <div className="form-card-title">Getting to know you</div>
+              <div className="form-card-desc">A few questions about you, to help make recognition, celebrations and team activities more personal.</div>
+              <div className="form-card-meta">
+                <div className="form-card-time">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+                  </svg>
+                  5 min
+                </div>
+                <span className="form-card-optional">Optional</span>
+                {gtky === 'submitted' && <span className="form-card-completed-badge">Sent</span>}
+                {gtky === 'draft'     && <span className="form-card-review-badge">Saved, not sent</span>}
+              </div>
+            </div>
+            <div className="form-card-arrow">→</div>
+          </Link>
         </div>
 
         {/* ── SIDEBAR ── */}
@@ -389,6 +420,20 @@ export default function FormsPage() {
                     </li>
                   )
                 })()}
+
+                {/* Getting to know you: optional; never in the bar, the count or completion */}
+                <li className={`forms-mini-item forms-mini-separate${gtky === 'submitted' ? ' done' : ''}`}>
+                  <div className="forms-mini-check" aria-hidden="true">
+                    {gtky === 'submitted' && (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round">
+                        <polyline points="20 6 9 17 4 12"/>
+                      </svg>
+                    )}
+                  </div>
+                  <span className="forms-mini-name">Getting to know you</span>
+                  <span className="forms-sr-only">: {gtky === 'submitted' ? 'sent' : gtky === 'draft' ? 'saved, not sent' : 'not started'}</span>
+                  <span className="forms-mini-tag optional">Optional</span>
+                </li>
               </ul>
 
               {allDone ? (

@@ -331,6 +331,16 @@
   border: 1px solid rgba(27,58,107,0.12);
 }
 
+/* Getting to know you: optional, never counted (grey, so it never reads as required) */
+.form-card-optional {
+  font-size: 10px; font-weight: 700;
+  letter-spacing: 0.06em; text-transform: uppercase;
+  padding: 2px 8px; border-radius: 100px;
+  background: var(--color-grey-faint); color: var(--color-text-3);
+  border: 1px solid var(--color-border-md);
+}
+.forms-mini-tag.optional { color: var(--color-text-3); background: var(--color-grey-faint); border-color: var(--color-border-md); }
+
 /* Security clearance: unlocked by the manager's plan (Manager violet, 9.16:1 on its tint) */
 .form-card-unlocked {
   font-size: 10px; font-weight: 700;

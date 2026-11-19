@@ -6,6 +6,7 @@ import { esc } from '@/lib/safe-html'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { computeHireStatus, hasCompanyVehicle } from '@/lib/hire-status'
 import { formatPhone } from '@/lib/field-limits'
+import { loadGtkyState } from '@/lib/getting-to-know-you-server'
 import type { NewHireDetail, FormStatus } from '@/types'
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -28,6 +29,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     { data: notes },
     { data: auditLog },
     { data: docs },
+    gtky,
   ] = await Promise.all([
     admin.from('profiles').select('*').eq('id', id).single(),
     admin.from('personal_info')
@@ -44,6 +46,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     admin.from('hr_notes').select('*').eq('user_id', id).order('created_at', { ascending: false }),
     admin.from('audit_log').select('*').eq('user_id', id).order('created_at', { ascending: false }).limit(30),
     admin.from('newhire_documents').select('document_type, form_status').eq('user_id', id),
+    // "Getting to know you": status and date only. HR never gets the answers.
+    loadGtkyState(admin, id),
   ])
 
   if (!profile) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -148,6 +152,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     probation_status:        profile.probation_status         ?? null,
     employee_id:             profile.employee_id              ?? null,
     payroll_completed_at:    profile.payroll_completed_at     ?? null,
+    getting_to_know_you_sent_at: gtky.state === 'submitted' ? gtky.submittedAt : null,
   }
 
   return NextResponse.json({ detail })

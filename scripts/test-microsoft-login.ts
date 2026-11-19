@@ -55,7 +55,7 @@ function testDecisions() {
   const first = asAccount(decide(claims(), [hr]))
   check('correct account allowed', first?.userId === 'u-hr')
   check('id bound on first sign-in', first?.bindNow === true)
-  for (const role of ['hr', 'stakeholder', 'payroll', 'manager', 'clearance'] as const) {
+  for (const role of ['hr', 'stakeholder', 'payroll', 'manager', 'clearance', 'recognition'] as const) {
     check(`${role} account allowed as itself`, asAccount(decide(claims(), [{ id: `u-${role}`, roles: [role], active: true }]))?.userId === `u-${role}`)
   }
   const bound: MicrosoftBinding = { owner: { kind: 'profile', id: 'u-hr' }, subject: 'sub-pat', issuer: ISS }
@@ -269,6 +269,13 @@ async function testFlow() {
 }
 
 // ── 4. New-hire sessions must come from a password sign-in ──
+// The recognition role signs in like other staff: Microsoft, or a password + emailed code; the
+// newhire-only password rule never applies to it
+function testRecognitionRole() {
+  check('recognition: an inactive recognition account is refused', reason(decide(claims(), [{ id: 'u-rc', roles: ['recognition'], active: false }])) === 'inactive')
+  check('recognition: a session needs the emailed code, not the new-hire password rule', newhireSessionAllowed(['recognition'], []) && newhireSessionAllowed(['recognition'], undefined))
+}
+
 function testNewhireSessions() {
   check('session: new hire with a password session allowed', newhireSessionAllowed(['newhire'], [{ method: 'password', timestamp: 1 }]))
   check('session: new hire with a Microsoft (oauth) session refused', !newhireSessionAllowed(['newhire'], [{ method: 'oauth', timestamp: 1 }]))
@@ -319,6 +326,7 @@ async function main() {
   testDecisions()
   testMembers()
   await testFlow()
+  testRecognitionRole()
   testNewhireSessions()
   testPasswordSetting()
   testRedirects()

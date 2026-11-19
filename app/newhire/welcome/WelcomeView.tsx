@@ -129,7 +129,8 @@ const ABOUT_FULL = (
 
 // The welcome page's client part (video, sign-out, name from /api/me). steps and doneCount: the
 // hire's real progress (computeHireStatus), worked out on the server (app/newhire/welcome/page.tsx).
-export default function WelcomeView({ steps, doneCount }: { steps: FormStep[]; doneCount: number }) {
+// optionalSent: the optional "Getting to know you" questionnaire has been sent (never counted).
+export default function WelcomeView({ steps, doneCount, optionalSent }: { steps: FormStep[]; doneCount: number; optionalSent: boolean }) {
   const { me } = useMe()
   const displayName = me?.name ?? ''
 
@@ -241,6 +242,7 @@ export default function WelcomeView({ steps, doneCount }: { steps: FormStep[]; d
           aboutFull={ABOUT_FULL}
           steps={steps}
           doneCount={doneCount}
+          optionalSent={optionalSent}
         />
       </div>
     </div>

@@ -374,6 +374,9 @@ export default function PersonalInfoForm() {
               <label className="form-label">Postal Code <span className="form-label-required">*</span></label>
               <input className="form-input" name="postalCode" value={form.postalCode} onChange={handleChange} placeholder="L6J 1A1" required maxLength={INPUT_HINTS.postalCode.maxLength} pattern={INPUT_HINTS.postalCode.pattern} autoComplete="postal-code" style={{ textTransform: 'uppercase' }} />
             </div>
+            <div className="form-field span-2">
+              <span className="form-input-hint">Your mailing address and birthday (not the year) are shared with our recognition team so we can send you a welcome package.</span>
+            </div>
           </div>
         </div>
 

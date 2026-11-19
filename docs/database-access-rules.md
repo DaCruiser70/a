@@ -20,5 +20,25 @@ Short and strict. These hold for every table, function and bucket.
    authenticated`, `GRANT ALL ... TO service_role`, an index on every foreign key and filtered column,
    and no policies. New functions: `SET search_path`, `REVOKE ALL ... FROM PUBLIC, anon,
    authenticated`, `GRANT EXECUTE ... TO service_role`.
-7. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
+7. **Sensitive answers stay with their audience.** The optional "Getting to know you" questionnaire
+   (`getting_to_know_you`, 20261118) is read only by `/api/recognition/hires*` (role `recognition`) and,
+   while it is still a draft, by the hire who owns it. HR and every other role get its status only.
+   Question 3 is stored only as AES-256-GCM ciphertext. A sent row is locked by a trigger, and the
+   row is removed with the hire's profile (ON DELETE CASCADE).
+8. **Welcome-package details are an allow-list and follow HR approval.** The recognition role's
+   new hires routes (`/api/recognition/hires*`, `lib/recognition-hires-server.ts`) read only
+   `profiles.id, full_name, start_date, created_at` (new hires only), the sent questionnaire
+   (`answers, important_people_enc, submitted_at`), `personal_info.form_status, submitted_at` (the
+   approval stage; never `flag_reason`) and `personal_info.street, city, province, postal_code,
+   date_of_birth`. Never `select *`, and nothing else from `personal_info` or any other table. Every
+   new hire stays listed for as long as their profile exists (no time window). The list's search
+   (`?q=`) matches `profiles.full_name` only, with a name-characters-only pattern, and is never
+   audited. The address and birthday are returned only when both hold: HR has approved the hire's
+   Personal Info form (`personal_info.form_status = 'approved'`, re-checked on every request so a
+   later flag hides them at once), and the reader's sign-in session holds the 30-minute unlock from
+   the existing emailed reveal code (`reveal_codes`, group `recognition`, bound to the reader's own
+   id). The code is not sent while no new hire has approved Personal Info. The birthday leaves the
+   server as month and day only, never the year. The questionnaire PDF never contains the address
+   or birthday.
+9. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
    the end of `supabase/migrations/20261112_database_lockdown.sql`.

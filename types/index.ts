@@ -2,7 +2,7 @@ import type { PhoneChoice, WorkPhonePlatform } from '@/lib/personal-info'
 
 // ── Database row types ────────────────────────────────────────────────────────
 
-export type UserRole   = 'hr' | 'newhire' | 'stakeholder' | 'payroll' | 'manager' | 'project_mgmt' | 'clearance'
+export type UserRole   = 'hr' | 'newhire' | 'stakeholder' | 'payroll' | 'manager' | 'project_mgmt' | 'clearance' | 'recognition'
 export type HireStatus = 'not-started' | 'in-progress' | 'needs-review' | 'approved' | 'flagged'
 export type FormStatus = 'pending' | 'review' | 'approved' | 'flagged'
 export type DocStatus  = 'pending' | 'review' | 'approved' | 'rejected'
@@ -328,6 +328,18 @@ export type HrNote = {
   creator_name?: string
 }
 
+// 20261118_getting_to_know_you.sql: the optional questionnaire, one row per hire. answers holds every
+// answer except Question 3, which is important_people_enc (AES-256-GCM ciphertext). Never sent to HR.
+export type GettingToKnowYou = {
+  user_id:              string
+  status:               'draft' | 'submitted'
+  answers:              Record<string, unknown>
+  important_people_enc: string | null
+  submitted_at:         string | null
+  created_at:           string
+  updated_at:           string
+}
+
 export type AuditEntry = {
   id:           string
   user_id:      string
@@ -343,7 +355,7 @@ export type RevealCode = {
   id:         string
   hr_user_id: string
   hire_id:    string
-  grp:        'banking' | 'sin' | 'clearance' | 'personal'
+  grp:        'banking' | 'sin' | 'clearance' | 'personal' | 'recognition'
   purpose:    'reveal'
   code_hash:  string
   attempts:   number
@@ -546,6 +558,12 @@ export type Database = {
         Update:        Partial<Omit<VehicleRequest, 'id' | 'newhire_id' | 'created_at'>>
         Relationships: []
       }
+      getting_to_know_you: {
+        Row:           GettingToKnowYou
+        Insert:        Pick<GettingToKnowYou, 'user_id' | 'answers' | 'important_people_enc'> & Partial<Pick<GettingToKnowYou, 'status' | 'submitted_at' | 'updated_at'>>
+        Update:        Partial<Pick<GettingToKnowYou, 'answers' | 'important_people_enc' | 'status' | 'submitted_at' | 'updated_at'>>
+        Relationships: []
+      }
       stakeholder_tasks: {
         Row:    StakeholderTask
         Insert: Omit<StakeholderTask, 'id' | 'created_at' | 'completion_note_enc' | 'hidden_from_stakeholder'> & {
@@ -568,11 +586,11 @@ export type Database = {
       }
       // Reveal codes (20261023_reveal_codes.sql; 'clearance' group from 20261024_clearance_packages.sql)
       issue_reveal_code: {
-        Args:    { p_hr_user_id: string; p_hire_id: string; p_group: 'banking' | 'sin' | 'clearance' | 'personal'; p_code_hash: string; p_ttl_seconds: number }
+        Args:    { p_hr_user_id: string; p_hire_id: string; p_group: 'banking' | 'sin' | 'clearance' | 'personal' | 'recognition'; p_code_hash: string; p_ttl_seconds: number }
         Returns: boolean
       }
       verify_reveal_code: {
-        Args:    { p_hr_user_id: string; p_hire_id: string; p_group: 'banking' | 'sin' | 'clearance' | 'personal'; p_code_hash: string }
+        Args:    { p_hr_user_id: string; p_hire_id: string; p_group: 'banking' | 'sin' | 'clearance' | 'personal' | 'recognition'; p_code_hash: string }
         Returns: 'ok' | 'bad' | 'locked' | 'none'
       }
       // 20261029_password_setup_tokens.sql
@@ -713,4 +731,6 @@ export type NewHireDetail = NewHireRow & {
   employee_id?:             string | null
   payroll_completed_at?:    string | null
   form_submitted_at?:       Record<string, string | null>
+  // Optional "Getting to know you" questionnaire: when it was sent, or null. Never the answers.
+  getting_to_know_you_sent_at?: string | null
 }

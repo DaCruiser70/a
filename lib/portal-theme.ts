@@ -40,6 +40,9 @@ export const PORTAL_THEMES: Record<Role, PortalTheme> = {
   // Deep blue-teal: the clearance reviewer's portal (bluer than payroll's green-teal).
   // White on #0E5A6E is 7.4:1; #0E5A6E on its tint #E3F0F3 is 6.6:1.
   clearance:    theme('clearance',    { short: 'Clearance',   accent: '#0E5A6E', hover: '#0A4453', soft: '#E3F0F3',              heroFrom: '#0E5A6E', heroTo: '#073340' }),
+  // Deep berry: the recognition portal ("Getting to know you" questionnaires).
+  // White on #8A2846 is 8.5:1; #8A2846 on its tint #F7E9EE is 7.2:1.
+  recognition:  theme('recognition',  { short: 'Recognition', accent: '#8A2846', hover: '#6E1F38', soft: '#F7E9EE',              heroFrom: '#8A2846', heroTo: '#4F1527' }),
 }
 
 export function themeForRole(role: Role): PortalTheme {

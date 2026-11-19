@@ -224,6 +224,15 @@
 .wl-form.next .wl-form-dot { background: var(--wl-core); border: 3px solid var(--wl-glow); color: var(--wl-glow); box-shadow: 0 0 16px color-mix(in srgb, var(--wl-glow) 60%, transparent); }
 .wl-form.next .wl-form-tag { color: var(--wl-glow); }
 .wl-form.review .wl-form-dot { border-style: dashed; border-color: var(--wl-panel-text); }
+/* The optional questionnaire: below the five, after a thin divider; never counted */
+.wl-form.wl-form-optional { margin-top: 10px; border-top: 1px solid var(--wl-panel-line); border-bottom: none; }
+.wl-form-link { color: var(--wl-panel-strong); text-decoration: underline; text-decoration-color: var(--wl-panel-line); text-underline-offset: 4px; }
+.wl-form-link:hover { text-decoration-color: currentColor; }
+.wl-form-opt {
+  display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: var(--r-pill); vertical-align: 2px;
+  font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase;
+  border: 1px solid var(--wl-panel-line); color: var(--wl-panel-text);
+}
 
 /* Back / Next */
 .wl-nav {

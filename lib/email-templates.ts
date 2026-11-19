@@ -297,6 +297,17 @@ function noticeParts(template: NotificationTemplate, c: NoticeContext): NoticePa
       paragraphs: [`You have ${c.taskNames.length > 1 ? 'new tasks' : 'a new task'} for ${name}.`],
       details: [...c.taskNames.map(t => `Task: ${oneLine(t)}`), ...starts], button: 'Open the tasks',
     }
+    // Recognition: the name and (when stored) the start date only. Never an answer.
+    case 'recognition_new_hire': return {
+      subject: forName('New hire joining AEM'), heading: 'A new hire is joining AEM',
+      paragraphs: [`${Name} is joining AEM.`],
+      details: [`New hire: ${name}`, ...starts], button: 'Open the recognition portal',
+    }
+    case 'recognition_questionnaire_submitted': return {
+      subject: `${Name} submitted their questionnaire`, heading: 'Getting to know you questionnaire submitted',
+      paragraphs: [`${Name} submitted their questionnaire. You can read it in the portal.`],
+      details: [], button: 'Open the questionnaire',
+    }
     // Built by reminderEmail() instead; this is only a safe fallback
     case 'daily_reminder': return {
       subject: 'Onboarding reminders', heading: 'Onboarding reminders',

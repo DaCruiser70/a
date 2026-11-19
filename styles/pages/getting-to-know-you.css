@@ -1,0 +1,73 @@
+/* "Getting to know you" (app/newhire/forms/getting-to-know-you): the optional questionnaire. Built on
+   form-pages.css (nav, header, section cards, fields, choices, buttons); only the extra pieces are
+   here. Tokens only. */
+
+.gtky-tag {
+  display: inline-flex; align-items: center; gap: var(--s2);
+}
+
+/* The intro note and the privacy statement (wording from the questionnaire document) */
+.gtky-note {
+  padding: var(--s4) var(--s5); border-radius: var(--r-md);
+  background: var(--color-navy-faint); border-left: 3px solid var(--color-gold);
+  font-size: 14px; line-height: 1.6; color: var(--color-text);
+}
+.gtky-note-title { font-weight: 700; color: var(--color-navy); margin-bottom: var(--s1); }
+.gtky-note + .gtky-note { margin-top: var(--s3); }
+
+/* A question whose answers are the fields below it (question 17) */
+.gtky-question { font-size: 14px; font-weight: 600; color: var(--color-text); line-height: 1.5; }
+
+.gtky-textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
+.gtky-field-error { margin-top: var(--s1); }
+
+.gtky-thanks {
+  font-family: var(--font-serif); font-size: 18px; font-weight: 600; color: var(--color-navy);
+  padding: var(--s4) var(--s6) 0;
+}
+
+.gtky-saved {
+  margin-bottom: var(--s4); padding: var(--s3) var(--s4); border-radius: var(--r-md);
+  background: var(--color-green-faint); border: 1px solid var(--color-green); color: var(--color-green);
+  font-size: 14px; font-weight: 600;
+}
+
+.gtky-error {
+  padding: var(--s3) var(--s4); border-radius: var(--r-md);
+  background: var(--color-red-faint); border: 1px solid var(--color-red); color: var(--color-red-dark);
+  font-size: 14px; font-weight: 600;
+}
+/* Lines under the action bar (help text, a save error) */
+.gtky-after { margin: var(--s4) 1.75rem; }
+.gtky-error-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
+
+/* Sent: the locked state */
+.gtky-sent { padding: var(--s8) var(--s6); text-align: center; }
+.gtky-sent-icon {
+  width: 48px; height: 48px; margin: 0 auto var(--s4); border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--color-green-faint); color: var(--color-green);
+}
+.gtky-sent-icon svg { width: 24px; height: 24px; }
+.gtky-sent-title { font-family: var(--font-serif); font-size: 22px; font-weight: 600; color: var(--color-navy); }
+.gtky-sent-text { margin-top: var(--s2); font-size: 14px; color: var(--color-text-3); line-height: 1.6; }
+.gtky-sent .form-btn-secondary { margin-top: var(--s6); }
+
+.gtky-skeleton {
+  height: 180px; border-radius: 20px; margin-bottom: var(--s4);
+  background: linear-gradient(90deg, var(--color-bg-warm) 25%, var(--color-border-warm) 50%, var(--color-bg-warm) 75%);
+  background-size: 200% 100%; animation: gtkyShimmer 1.2s ease-in-out infinite;
+}
+@keyframes gtkyShimmer { from { background-position: 200% 0 } to { background-position: -200% 0 } }
+@media (prefers-reduced-motion: reduce) { .gtky-skeleton { animation: none; } }
+
+/* Visible focus on everything that can take it */
+.gtky-page .form-btn-primary:focus-visible, .gtky-page .form-btn-secondary:focus-visible,
+.gtky-page .form-input:focus-visible { outline: 3px solid var(--color-navy); outline-offset: 2px; }
+.gtky-page .form-page-back:focus-visible { outline: 3px solid var(--color-on-dark); outline-offset: 2px; }
+
+@media (max-width: 700px) {
+  .gtky-thanks { padding: var(--s4) var(--s4) 0; }
+  .gtky-page .form-action-btns { flex-wrap: wrap; }
+  .gtky-page .form-action-btns > button { flex: 1 1 auto; }
+}

@@ -12,16 +12,18 @@ export type RevealResult =
   | { group: 'sin'; values: string }
   | { group: 'personal'; values: RevealedPersonal }
   | { group: 'clearance'; values: RevealedClearance }
+  | { group: 'recognition'; values: { unlocked_until: string } }
 
 // "Reveal · code sent to your email": asks the server to email this HR user a 6-digit code,
 // checks it, and hands the decrypted values to the page. Values are never logged, stored or put
 // in the URL; the dev code is shown only when the server returns one (development only).
-export default function RevealModal({ hireId, group, onClose, onRevealed, endpoint }: {
+export default function RevealModal({ hireId, group, onClose, onRevealed, endpoint, description }: {
   hireId: string
   group: RevealGroup
   onClose: () => void
   onRevealed: (result: RevealResult) => void
-  endpoint?: string   // base path of the request / verify routes; HR's by default
+  endpoint?: string      // base path of the request / verify routes; HR's by default
+  description?: string   // replaces the default "… for 60 seconds" explanation
 }) {
   const base = endpoint ?? `/api/hr/hires/${hireId}/reveal`
   const [phase, setPhase]       = useState<'sending' | 'ready' | 'unavailable'>('sending')
@@ -105,6 +107,8 @@ export default function RevealModal({ hireId, group, onClose, onRevealed, endpoi
         onRevealed({ group, values: { institution_number: v.institution_number, transit_number: v.transit_number, account_number: v.account_number } })
       } else if (group === 'personal') {
         onRevealed({ group, values: { date_of_birth: v.date_of_birth ?? null, personal_phone: v.personal_phone ?? null } })
+      } else if (group === 'recognition') {
+        onRevealed({ group, values: { unlocked_until: String(v?.unlocked_until ?? '') } })
       } else if (group === 'clearance') {
         onRevealed({ group, values: { legal_name: v.legal_name ?? null, place_of_birth: v.place_of_birth ?? null, dcn: v.dcn ?? null, date_of_birth: v.date_of_birth ?? null } })
       } else {
@@ -122,7 +126,7 @@ export default function RevealModal({ hireId, group, onClose, onRevealed, endpoi
   return (
     <Modal
       title={`Reveal the ${what}`}
-      description={`We email a 6-digit code to your work address. Enter it to see the ${what} for ${REVEAL_VISIBLE_SECONDS} seconds. Every request and reveal is recorded in the audit log.`}
+      description={description ?? `We email a 6-digit code to your work address. Enter it to see the ${what} for ${REVEAL_VISIBLE_SECONDS} seconds. Every request and reveal is recorded in the audit log.`}
       onClose={onClose}
       busy={verifying}
     >

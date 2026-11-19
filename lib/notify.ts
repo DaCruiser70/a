@@ -41,6 +41,8 @@ export const PAYLOAD_SCHEMAS = {
   payroll_done:               Empty,
   stakeholder_tasks_created:  z.strictObject({ assigneeId: z.uuid(), taskKeys: z.array(z.string().regex(/^[a-z0-9_]{1,40}$/)).min(1).max(20) }),
   daily_reminder:             DailyReminderPayloadSchema,
+  recognition_new_hire:       Empty,
+  recognition_questionnaire_submitted: Empty,
 } satisfies Record<NotificationTemplate, z.ZodType>
 
 export type NotificationPayload<T extends NotificationTemplate> = z.infer<typeof PAYLOAD_SCHEMAS[T]>

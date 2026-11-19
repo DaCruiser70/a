@@ -1,0 +1,72 @@
+/* Recognition portal (data-portal="recognition"): the new hires list and each hire's page. The page layout,
+   hero, cards and buttons come from clearance-portal.css and hr-hire.css. Tokens only. */
+
+.rc-answers { margin: 0; padding: 0 var(--s7) var(--s5); }
+.rc-answer-row { padding: var(--s4) 0; border-top: 1px solid var(--color-border-warm); }
+.rc-answer-row:first-child { border-top: none; }
+.rc-answers dt { font-size: 14px; font-weight: 700; color: var(--color-text-2); line-height: 1.5; }
+/* Question 17's own line: its answers are the size rows right after it */
+.rc-question-only + .rc-answer-row { border-top: none; padding-top: var(--s1); }
+.rc-answers dd.rc-hint { font-size: 13px; color: var(--color-text-3); }
+.rc-answers dd { margin: var(--s2) 0 0; font-size: 16px; color: var(--color-text); line-height: 1.6; }
+/* Answers are plain text: line breaks kept, long words wrap */
+.rc-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rc-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2); }
+
+/* The lists: no wide minimum, so they fit a phone without scrolling */
+.rc-table { min-width: 0; }
+
+/* New hires list: the name search (the HR dashboard's search box, in this portal's accent) */
+.rc-search-row { padding-top: 0; }
+.rc-search {
+  display: flex; align-items: center; gap: var(--s2); min-height: 44px; padding: 0 var(--s3);
+  width: min(100%, 360px); border: 1.5px solid var(--color-border-md); border-radius: var(--r-md); background: var(--color-surface);
+}
+.rc-search:focus-within { outline: 3px solid var(--portal-accent); outline-offset: 1px; border-color: var(--color-navy); }
+.rc-search svg { width: 16px; height: 16px; flex-shrink: 0; color: var(--color-text-3); }
+.rc-search input { flex: 1; min-width: 0; border: none; outline: none; background: none; font-family: var(--font-sans); font-size: 16px; color: var(--color-text); }
+.rc-search-error { margin: var(--s2) 0 0; font-size: 14px; color: var(--color-red); }
+
+/* New hires list: pages of 25 (the HR dashboard's pagination bar) */
+.rc-pagination {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap;
+  padding: var(--s5) var(--s7); border-top: 1px solid var(--color-border-warm);
+}
+.rc-page-range { margin: 0; font-size: 15px; color: var(--color-text-3); }
+.rc-page-controls { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.rc-page-number { font-size: 15px; font-weight: 600; color: var(--color-navy); white-space: nowrap; }
+.hh-card-title[tabindex="-1"]:focus { outline: none; }
+.hh-card-title[tabindex="-1"]:focus-visible { outline: 3px solid var(--portal-accent); outline-offset: 2px; border-radius: 2px; }
+
+/* New hires list: two labelled status pills; on phones the start date and pills fold under the name */
+.rc-pills { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
+.rc-narrow { display: none; }
+.rc-link { color: var(--portal-accent); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.rc-link:hover { color: var(--portal-hover); }
+.rc-link:focus-visible { outline: 3px solid var(--portal-accent); outline-offset: 2px; border-radius: 2px; }
+
+/* New hire page: the questionnaire's sections inside one card */
+.rc-gtky-section { border-top: 1px solid var(--color-border-warm); }
+.rc-section-title { margin: 0; padding: var(--s5) var(--s7) 0; font-size: 16px; font-weight: 700; color: var(--color-navy); }
+.rc-none { margin: 0; }
+
+/* New hire page: why the address is not available yet (a labelled pill, then the sentence) */
+.rc-wait { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
+.rc-wait p { margin: 0; font-size: 15px; color: var(--color-text-2); line-height: 1.5; }
+
+/* New hire page: the address on two lines, and the copy confirmation */
+.rc-address { font-weight: 600; color: var(--color-navy); }
+.rc-address-line { display: block; }
+.rc-copy-status { font-size: 14px; color: var(--color-text-2); }
+
+@media (max-width: 640px) {
+  .rc-answers { padding: 0 var(--s4) var(--s4); }
+  .rc-section-title { padding: var(--s4) var(--s4) 0; }
+  .rc-table .rc-wide { display: none; }
+  .rc-search { width: 100%; }
+  .rc-pagination { padding: var(--s4); flex-direction: column; align-items: stretch; }
+  .rc-page-controls { justify-content: space-between; }
+  .rc-page-controls .hh-btn { min-height: 44px; }
+  .rc-narrow { display: block; }
+  .rc-table .cp-action .hh-btn { min-width: 0; }
+}
