@@ -16,6 +16,8 @@ import { encrypt } from '@/lib/encrypt'
 import { sendPasswordLink } from '@/lib/password-setup'
 import type { NewHireRow } from '@/types'
 import { FIELD_LIMITS } from '@/lib/field-limits'
+import { torontoDate } from '@/lib/business-days'
+import { PROBATION_PERIODS, calendarDaysBetween, isCalendarDate } from '@/lib/calendar-date'
 import {
   zName, zOptionalName, zEmail, zOptionalEmail, zText, firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST,
 } from '@/lib/field-validation'
@@ -70,8 +72,9 @@ export async function GET() {
   const poMap = Object.fromEntries((poRows.data ?? []).map(r => [r.user_id, r]))
 
   const hires: NewHireRow[] = (profiles ?? []).map(p => {
-    const submittedDate = p.start_date ?? p.created_at.slice(0, 10)
-    const days = Math.floor((Date.now() - new Date(submittedDate).getTime()) / 86_400_000)
+    // Calendar dates: the start date as stored, or the Toronto day the hire was created
+    const submittedDate = p.start_date ?? torontoDate(p.created_at)
+    const days = calendarDaysBetween(submittedDate, today)
     const computed = computeHireStatus([
       piMap[p.id]?.form_status, biMap[p.id]?.form_status,
       siMap[p.id]?.form_status, poMap[p.id]?.form_status,
@@ -126,8 +129,8 @@ async function ensureNewhireAppMetadata(admin: ReturnType<typeof createServiceCl
 }
 
 const OFFICE_LOCATIONS = ['Dartmouth NS', 'Moncton NB', 'Oakville ON', REMOTE_OFFICE] as const
-const PROBATION_PERIODS = ['3 Months', '6 Months', 'Waived'] as const
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v => !Number.isNaN(Date.parse(v)))
+// A real calendar date as YYYY-MM-DD (2026-02-30 is refused). Stored as-is: never converted.
+const isoDate = z.string().max(10).refine(isCalendarDate)
 
 const CreateHireSchema = z.strictObject({
   // A full name (first and last), so the longer full-name limit; letters, accents, spaces,
@@ -198,13 +201,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Please choose a reporting manager from the list.' }, { status: 400 })
   }
 
-  // Calculate probation end date from start date
-  let probationEndDate: string | null = null
-  if (probationPeriod !== 'Waived') {
-    const start = new Date(startDate)
-    start.setDate(start.getDate() + (probationPeriod === '3 Months' ? 90 : 180))
-    probationEndDate = start.toISOString().slice(0, 10)
-  }
+  // No probation end is stored: it is calculated from the start date and period whenever it is
+  // shown (hireProbationEnd in lib/calendar-date.ts), so it can never go stale
   const probationStatus = probationPeriod === 'Waived' ? 'waived' : 'in-progress'
 
   // The role is set only in app_metadata, which users cannot change. The password is 32 random bytes
@@ -246,7 +244,6 @@ export async function POST(request: Request) {
       reporting_manager_email: manager.email,
       form_deadline:           formDeadline,
       probation_period:        probationPeriod,
-      probation_end_date:      probationEndDate,
       probation_status:        probationStatus,
       updated_at:              new Date().toISOString(),
     })

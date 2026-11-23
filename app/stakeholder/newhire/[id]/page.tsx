@@ -3,6 +3,7 @@
 import { useRouter, useParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import PortalHeader from '@/components/ui/PortalHeader'
+import { formatCalendarDate } from '@/lib/calendar-date'
 import VehicleTaskModal from '@/components/stakeholder/VehicleTaskModal'
 import { FIELD_LIMITS } from '@/lib/field-limits'
 import CharCount from '@/components/ui/CharCount'
@@ -144,7 +145,7 @@ export default function StakeholderHireDetail() {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ width: '12px', height: '12px' }}>
                   <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
                 </svg>
-                Start: {new Date(hireGroup.hire_start_date).toLocaleDateString('en-CA', { month: 'long', day: 'numeric', year: 'numeric' })}
+                Start: {formatCalendarDate(hireGroup.hire_start_date, 'long')}
               </span>
             )}
           </div>

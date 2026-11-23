@@ -9,7 +9,7 @@
 //
 // Prints pass/fail lines and a count only. Exit code 1 on any failure. Temporary hires are removed.
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { buildUploadPath, parseIssuedPath, validSlot, allowedTypes, VOID_CHEQUE_BUCKET as UPLOAD_VOID_BUCKET } from '../lib/uploads'
@@ -52,6 +52,13 @@ import {
 import { torontoDate } from '../lib/business-days'
 import { RECOGNITION_UNLOCK_COOKIE, readUnlock, sessionBinding, signUnlock } from '../lib/recognition-unlock'
 import { anyApprovedHire } from '../lib/recognition-hires-server'
+import {
+  formatCalendarDate, addCalendarDays, addCalendarMonths, calendarDaysBetween, isCalendarDate,
+  probationEndDate, todayCalendarDate, PROBATION_PERIODS, hireProbationEnd,
+} from '../lib/calendar-date'
+import { readableDate } from '../lib/password-setup'
+import { businessDaysBetween } from '../lib/business-days'
+import { welcomeEmail } from '../lib/email-templates'
 
 let passed = 0
 let failed = 0
@@ -1253,7 +1260,145 @@ async function testRecognitionHiresServer() {
   }
 }
 
+// ── Phase 1: start dates are calendar dates, probation ends by calendar months ──
+
+const TEST_ZONES = ['UTC', 'America/Toronto', 'Pacific/Auckland'] as const
+
+function testCalendarDates() {
+  const originalTz = process.env.TZ
+  const offsets = new Set<number>()
+  for (const tz of TEST_ZONES) {
+    process.env.TZ = tz
+    offsets.add(new Date(Date.UTC(2026, 11, 4, 3)).getTimezoneOffset())
+    const at = `[TZ ${tz}]`
+
+    // Display: Dec 4 is Dec 4 in every style and every zone
+    check(`dates ${at}: short shows Dec 4, 2026`, /^Dec\.? 4, 2026$/.test(formatCalendarDate('2026-12-04', 'short')))
+    check(`dates ${at}: long shows December 4, 2026`, formatCalendarDate('2026-12-04', 'long') === 'December 4, 2026')
+    check(`dates ${at}: month and day shows Dec 4`, /^Dec\.? 4$/.test(formatCalendarDate('2026-12-04', 'monthDay')))
+    check(`dates ${at}: emails read Friday, December 4, 2026`, readableDate('2026-12-04') === 'Friday, December 4, 2026')
+    check(`dates ${at}: Jan 1 stays Jan 1 (year boundary)`, formatCalendarDate('2027-01-01', 'long') === 'January 1, 2027')
+    // Toronto daylight-saving change days (2026-03-08, 2026-11-01) and the day after
+    check(`dates ${at}: DST change days show as themselves`,
+      formatCalendarDate('2026-03-08', 'long') === 'March 8, 2026' && formatCalendarDate('2026-11-01', 'long') === 'November 1, 2026'
+      && formatCalendarDate('2026-11-02', 'long') === 'November 2, 2026')
+    check(`dates ${at}: day arithmetic across DST changes`,
+      addCalendarDays('2026-03-07', 1) === '2026-03-08' && addCalendarDays('2026-03-08', 1) === '2026-03-09'
+      && addCalendarDays('2026-10-31', 2) === '2026-11-02' && calendarDaysBetween('2026-03-01', '2026-03-15') === 14
+      && calendarDaysBetween('2026-10-25', '2026-11-08') === 14)
+
+    // Emails: the start date in the manager notice, the Recognition notice and the welcome email
+    const ctx = { hireName: 'Date Test', firstName: 'Date', startDate: readableDate('2026-12-04'), section: null, taskNames: [], link: 'https://example.com/x' }
+    const manager = JSON.stringify(noticeEmail('manager_plan_requested', ctx))
+    const recog   = JSON.stringify(noticeEmail('recognition_new_hire', ctx))
+    const welcome = JSON.stringify(welcomeEmail({ firstName: 'Date', startDate: readableDate('2026-12-04'), office: null, link: 'https://example.com/x', ttlSeconds: 3600 }))
+    check(`dates ${at}: manager, Recognition and welcome emails say December 4, never December 3`,
+      [manager, recog, welcome].every(t => t.includes('December 4, 2026') && !t.includes('December 3')))
+
+    // Probation: same day of the month, clamped to the end of a shorter month
+    check(`dates ${at}: 6 months from 2026-12-04 is 2027-06-04`, probationEndDate('2026-12-04', '6 Months') === '2027-06-04')
+    check(`dates ${at}: 3 months from 2026-12-04 is 2027-03-04`, probationEndDate('2026-12-04', '3 Months') === '2027-03-04')
+    check(`dates ${at}: waived has no end`, probationEndDate('2026-12-04', 'Waived') === null)
+    check(`dates ${at}: 3 months from 2026-11-30 clamps to 2027-02-28`, probationEndDate('2026-11-30', '3 Months') === '2027-02-28')
+    check(`dates ${at}: 3 months from 2027-11-30 clamps to 2028-02-29 (leap year)`, probationEndDate('2027-11-30', '3 Months') === '2028-02-29')
+    check(`dates ${at}: 6 months from 2027-08-31 is 2028-02-29; from 2026-08-31 is 2027-02-28`,
+      probationEndDate('2027-08-31', '6 Months') === '2028-02-29' && probationEndDate('2026-08-31', '6 Months') === '2027-02-28')
+    check(`dates ${at}: a leap day start: 2028-02-29 + 6 months is 2028-08-29`, probationEndDate('2028-02-29', '6 Months') === '2028-08-29')
+    check(`dates ${at}: month arithmetic: 31st into 30-day months, and backwards`,
+      addCalendarMonths('2027-01-31', 3) === '2027-04-30' && addCalendarMonths('2027-03-31', -1) === '2027-02-28'
+      && addCalendarMonths('2026-12-15', 1) === '2027-01-15')
+
+    // "Today" is the Toronto date, whatever the machine's zone
+    check(`dates ${at}: today is the Toronto date (10 pm Dec 3 in Toronto is still Dec 3)`,
+      todayCalendarDate(new Date('2026-12-04T03:00:00Z')) === '2026-12-03'
+      && todayCalendarDate(new Date('2026-12-04T05:00:00Z')) === '2026-12-04')
+    check(`dates ${at}: today around the DST changes`,
+      todayCalendarDate(new Date('2026-03-08T04:59:00Z')) === '2026-03-07' && todayCalendarDate(new Date('2026-03-08T05:00:00Z')) === '2026-03-08'
+      && todayCalendarDate(new Date('2026-11-01T03:59:00Z')) === '2026-10-31' && todayCalendarDate(new Date('2026-11-01T04:00:00Z')) === '2026-11-01')
+
+    // Starting soon (app/api/hr/dashboard/route.ts): within 30 calendar days of the Toronto today
+    const today = todayCalendarDate(new Date('2026-11-23T15:00:00Z'))
+    const in30 = addCalendarDays(today, 30)
+    const soon = ['2026-11-22', '2026-11-23', '2026-12-04', '2026-12-23', '2026-12-24'].filter(d => d >= today && d <= in30)
+    check(`dates ${at}: starting soon keeps Nov 23 to Dec 23 (Dec 4 included)`, soon.join() === '2026-11-23,2026-12-04,2026-12-23')
+    // Reminder timing: business days do not move with the zone
+    check(`dates ${at}: reminder business days unchanged (Fri Nov 20 to Thu Nov 26 = 4)`, businessDaysBetween('2026-11-20', '2026-11-26') === 4)
+  }
+  if (originalTz === undefined) delete process.env.TZ; else process.env.TZ = originalTz
+  check('dates: the time zone really changed between runs', offsets.size === TEST_ZONES.length)
+
+  // What caused the bug, so the guard below means something: midnight UTC read in Toronto
+  check('dates: (cause) new Date("2026-12-04") read in Toronto is Dec 3',
+    new Date('2026-12-04').toLocaleDateString('en-CA', { timeZone: 'America/Toronto' }) === '2026-12-03')
+
+  check('dates: real dates only', isCalendarDate('2026-12-04') && !isCalendarDate('2026-02-30') && !isCalendarDate('2026-13-01')
+    && !isCalendarDate('2026-12-04T00:00:00Z') && !isCalendarDate('12/04/2026'))
+  check('dates: probation choices are the HR form\'s', PROBATION_PERIODS.join() === '3 Months,6 Months,Waived')
+
+  // Source checks: nothing parses a calendar date with new Date(...) any more
+  const files = ['app', 'lib', 'components'].flatMap(dir => listSource(dir))
+  const offenders = files.filter(f => /new Date\([^)]*(start_date|hire_start_date|probation_end_date|form_deadline|due_date|startDate)\b/.test(readFileSync(f, 'utf8')))
+  check('dates: no page, route or helper parses a start date, deadline or probation end with new Date()', offenders.length === 0)
+  const create = readFileSync('app/api/hr/hires/route.ts', 'utf8')
+  check('dates: hire creation stores no probation end (and no 90 or 180 days)',
+    !/probation_end_date/.test(create) && !/\b(90|180)\b/.test(create)
+    && /PROBATION_PERIODS/.test(create) && !/const PROBATION_PERIODS/.test(create))
+
+  // The probation end is calculated from the start date and period every time, never stored
+  const existing = { start_date: '2026-12-04', probation_period: '6 Months', probation_end_date: '2027-06-01' }
+  check('probation: an existing hire with the old stored 2027-06-01 shows 2027-06-04', hireProbationEnd(existing) === '2027-06-04')
+  check('probation: changing the start date changes the end', hireProbationEnd({ ...existing, start_date: '2027-01-11' }) === '2027-07-11')
+  check('probation: changing 6 months to 3 months changes the end', hireProbationEnd({ ...existing, probation_period: '3 Months' }) === '2027-03-04')
+  check('probation: a start date of Nov 30 with 3 months clamps to Feb 28', hireProbationEnd({ start_date: '2026-11-30', probation_period: '3 Months' }) === '2027-02-28')
+  check('probation: waived, no start date or an unknown period has no end',
+    hireProbationEnd({ ...existing, probation_period: 'Waived' }) === null
+    && hireProbationEnd({ ...existing, start_date: null }) === null
+    && hireProbationEnd({ ...existing, probation_period: '180 days' }) === null
+    && hireProbationEnd({ ...existing, start_date: '2026-12-04T00:00:00Z' }) === null)
+  check('probation: the HR record calculates the end from the profile, never the stored column',
+    /probation_end_date:\s+hireProbationEnd\(profile\)/.test(readFileSync('app/api/hr/hires/[id]/route.ts', 'utf8')))
+  const readsStored = files.filter(f => f !== 'app/api/hr/hires/[id]/route.ts' && f !== 'app/hr/newhire/[id]/page.tsx' && f !== 'types/index.ts'
+    && /probation_end_date/.test(readFileSync(f, 'utf8')))
+  check('probation: no other code reads or writes a stored probation end', readsStored.length === 0)
+  check('probation: the only screen showing it uses the calculated value from the HR record',
+    /Ends \{formatCalendarDate\(hire\.probation_end_date, 'long'\)\}/.test(readFileSync('app/hr/newhire/[id]/page.tsx', 'utf8')))
+  check('probation: the profile type has no stored probation end column',
+    !/^\s{2}probation_end_date:\s+string \| null$/m.test(readFileSync('types/index.ts', 'utf8')))
+  check('dates: hire creation refuses impossible dates', /isoDate\s*=\s*z\.string\(\)\.max\(10\)\.refine\(isCalendarDate\)/.test(create))
+  check('dates: the shared badge date shows calendar dates through formatCalendarDate',
+    /isCalendarDate\(iso\)\) return formatCalendarDate\(iso, 'short'\)/.test(readFileSync('components/ui/PlanBadges.tsx', 'utf8')))
+  check('dates: payroll list, payroll hire page and both stakeholder pages use the shared formatter',
+    /isCalendarDate\(iso\)\) return formatCalendarDate/.test(readFileSync('app/payroll/dashboard/page.tsx', 'utf8'))
+    && /formatCalendarDate\(hire\.start_date/.test(readFileSync('app/payroll/newhire/[id]/page.tsx', 'utf8'))
+    && /formatCalendarDate\(hire\.hire_start_date/.test(readFileSync('app/stakeholder/dashboard/page.tsx', 'utf8'))
+    && /formatCalendarDate\(hireGroup\.hire_start_date/.test(readFileSync('app/stakeholder/newhire/[id]/page.tsx', 'utf8')))
+  const hrPage = readFileSync('app/hr/newhire/[id]/page.tsx', 'utf8')
+  check('dates: HR hire page formats start, deadline and probation end, and "Date signed" is the signing date',
+    /formatCalendarDate\(hire\.start_date/.test(hrPage) && /formatCalendarDate\(hire\.form_deadline/.test(hrPage)
+    && /Ends \{formatCalendarDate\(hire\.probation_end_date/.test(hrPage) && /policy_signed_at/.test(hrPage)
+    && !/Date signed<\/dt><dd>\{hire\.start_date\}/.test(hrPage))
+  check('dates: manager, PM, clearance, Recognition and HR dashboard pages show start dates with the shared formatter',
+    ['app/manager/dashboard/page.tsx', 'app/manager/newhire/[id]/page.tsx', 'app/project-mgmt/dashboard/page.tsx',
+     'app/project-mgmt/newhire/[id]/page.tsx', 'app/clearance/newhire/[id]/page.tsx', 'app/recognition/dashboard/NewHiresPanel.tsx',
+     'app/recognition/hires/[id]/page.tsx', 'app/hr/dashboard/page.tsx']
+      .every(f => /formatPlanDate\([a-zA-Z.]*start_date\)/.test(readFileSync(f, 'utf8'))))
+  check('dates: "today" and starting soon come from the Toronto calendar date',
+    /todayCalendarDate\(\)/.test(readFileSync('lib/manager-plan.ts', 'utf8'))
+    && /addCalendarDays\(today, 30\)/.test(readFileSync('app/api/hr/dashboard/route.ts', 'utf8')))
+}
+
+function listSource(dir: string): string[] {
+  const out: string[] = []
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = `${dir}/${e.name}`
+    if (e.isDirectory()) out.push(...listSource(p))
+    else if (/\.(ts|tsx)$/.test(e.name)) out.push(p)
+  }
+  return out
+}
+
 async function main() {
+  testCalendarDates()
   await testDocumentsCompletion()
   testFormOrder()
   await testCompletionOrders()

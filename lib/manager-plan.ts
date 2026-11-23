@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { REGIONS } from './regions'
 import { TRAINING_KEYS, TRAINING_LABELS, TRAINING_OTHER_MAX, isTrainingKey, type TrainingKey } from './training-options'
 import type { ManagerPlan, ManagerPlanStatus, ClearanceType, PlanChip } from '@/types'
+import { todayCalendarDate } from './calendar-date'
 
 // Shared by the manager plan form (client validation), its API route (server validation)
 // and the HR views. No server imports.
@@ -174,10 +175,10 @@ export function trainingSummary(a: Pick<PlanAnswers, 'training_items' | 'trainin
   return labels
 }
 
-// Today as YYYY-MM-DD in Atlantic/Eastern business time is close enough for a due-date badge;
-// computed on the server so every viewer sees the same answer.
+// Today as YYYY-MM-DD in Toronto (lib/calendar-date.ts); computed on the server so every viewer
+// sees the same answer.
 export function todayIso(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' })
+  return todayCalendarDate()
 }
 
 export function isPlanOverdue(status: ManagerPlanStatus, dueDate: string | null, today: string): boolean {

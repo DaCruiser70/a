@@ -3,14 +3,16 @@ import '../../styles/components/plan-badges.css'
 import { PLAN_STATUS_LABELS, PLAN_CHIP_LABELS, CLEARANCE_LABELS } from '@/lib/manager-plan'
 import { CLEARANCE_STATUS_LABELS } from '@/lib/clearance'
 import { PM_CHIP_LABELS } from '@/lib/pm'
+import { formatCalendarDate, isCalendarDate } from '@/lib/calendar-date'
 import type { ManagerPlanStatus, PlanChip, ClearanceType, ClearanceStatus, PmChip } from '@/types'
 
 // Every badge carries its meaning in text; colour and icon only reinforce it.
 
 function formatDate(iso: string): string {
-  // Date-only values (YYYY-MM-DD) are shown as calendar dates, not shifted by time zone
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T12:00:00`) : new Date(iso)
-  return d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })
+  // Date-only values (YYYY-MM-DD: start dates, due dates) are calendar dates, never shifted by a
+  // time zone. Timestamps are shown as the viewer's local day.
+  if (isCalendarDate(iso)) return formatCalendarDate(iso, 'short')
+  return new Date(iso).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
 export { formatDate as formatPlanDate }

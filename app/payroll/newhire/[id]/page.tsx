@@ -6,6 +6,7 @@ import PortalHeader from '@/components/ui/PortalHeader'
 import { FIELD_LIMITS } from '@/lib/field-limits'
 import CharCount from '@/components/ui/CharCount'
 import { timeAgo } from '@/lib/time-ago'
+import { formatCalendarDate } from '@/lib/calendar-date'
 
 const TEAL = '#0F4C4A'
 const TEAL_LIGHT = 'rgba(15,76,74,0.08)'
@@ -457,7 +458,7 @@ export default function PayrollNewHireDetail({ params }: { params: Promise<{ id:
           </h1>
           <div style={{ fontSize: '14px', color: 'rgba(255,255,255,0.6)' }}>
             {hire.position ?? 'Position not set'}
-            {hire.start_date && ` · Start: ${new Date(hire.start_date).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}`}
+            {hire.start_date && ` · Start: ${formatCalendarDate(hire.start_date, 'short')}`}
             {queueDays !== null && ` · In queue ${queueDays === 0 ? 'today' : `${queueDays}d`}`}
           </div>
           {hire.employee_id && (

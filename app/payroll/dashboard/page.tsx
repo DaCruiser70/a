@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { useMe } from '@/lib/use-me'
 import PortalHeader from '@/components/ui/PortalHeader'
+import { formatCalendarDate, isCalendarDate } from '@/lib/calendar-date'
 
 const TEAL = '#0F4C4A'
 const TEAL_LIGHT = 'rgba(15,76,74,0.08)'
@@ -33,8 +34,11 @@ function timeInQueue(since: string | null): string {
   return `${days} days`
 }
 
+// A start date (YYYY-MM-DD) is a calendar date, never shifted by time zone; a timestamp is shown
+// as the viewer's local day
 function fmtDate(iso: string | null): string {
   if (!iso) return '—'
+  if (isCalendarDate(iso)) return formatCalendarDate(iso, 'short')
   return new Date(iso).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 

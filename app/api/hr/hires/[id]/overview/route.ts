@@ -8,6 +8,7 @@ import { getClearanceRequirements, computeClearanceStatus, CLEARANCE_STATUS_LABE
 import { isRegion, needsPmRequest, pmChipState, pmRegionWarnings, PM_CHIP_LABELS } from '@/lib/pm'
 import { activeRegionMembers, memberNames } from '@/lib/pm-server'
 import { equipmentProgress } from '@/lib/equipment-items'
+import { formatCalendarDate, isCalendarDate } from '@/lib/calendar-date'
 import {
   HIRE_FORMS, HIRE_FORM_LABELS,
   type AreaCard, type AttentionItem, type HireOverview, type TabBadge,
@@ -18,8 +19,9 @@ const NOT_FOUND = () => NextResponse.json({ error: 'Not found' }, { status: 404 
 
 function shortDate(iso: string | null | undefined): string | null {
   if (!iso) return null
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T12:00:00`) : new Date(iso)
-  return d.toLocaleDateString('en-CA', { month: 'short', day: 'numeric', timeZone: 'America/Toronto' })
+  // A calendar date is shown as stored; a timestamp as its Toronto day
+  if (isCalendarDate(iso)) return formatCalendarDate(iso, 'monthDay')
+  return new Date(iso).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', timeZone: 'America/Toronto' })
 }
 
 const pct = (n: number, of: number) => (of > 0 ? Math.round((n / of) * 100) : 0)

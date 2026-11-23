@@ -27,7 +27,7 @@ export type Profile = {
   region:                   'Ontario' | 'New Brunswick' | 'Nova Scotia' | null
   form_deadline:            string | null
   probation_period:         string | null
-  probation_end_date:       string | null
+  // No probation end column: it is calculated (hireProbationEnd in lib/calendar-date.ts)
   probation_status:         string | null
   reminder_sent:            boolean | null
   employee_id:              string | null
@@ -726,10 +726,12 @@ export type NewHireDetail = NewHireRow & {
   reporting_manager_email?: string | null
   form_deadline?:           string | null
   probation_period?:        string | null
-  probation_end_date?:      string | null
+  probation_end_date?:      string | null   // calculated on the server from start_date + probation_period
   probation_status?:        string | null
   employee_id?:             string | null
   payroll_completed_at?:    string | null
+  // When the hire signed the policy acknowledgement (policy_acknowledgements.agreed_at), or null
+  policy_signed_at?:        string | null
   form_submitted_at?:       Record<string, string | null>
   // Optional "Getting to know you" questionnaire: when it was sent, or null. Never the answers.
   getting_to_know_you_sent_at?: string | null

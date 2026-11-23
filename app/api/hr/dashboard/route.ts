@@ -5,6 +5,7 @@ import { requireRole } from '@/lib/roles'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { computeHireStatus, companyVehicleHires, type DocumentsItem } from '@/lib/hire-status'
 import { todayIso } from '@/lib/manager-plan'
+import { addCalendarDays } from '@/lib/calendar-date'
 import {
   DASH_FILTERS, DASH_PAGE_SIZE, STATUS_ORDER, matchesFilter,
   type DashActivity, type DashFilter, type DashResponse, type DashRow,
@@ -179,7 +180,7 @@ export async function GET(request: Request) {
 
   // ── Starting soon: the next 3 start dates in the next 30 days ──
   const today = todayIso()
-  const in30  = new Date(Date.now() + 30 * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' })
+  const in30  = addCalendarDays(today, 30)
   const startingSoon = rows
     .filter(r => r.start_date && r.start_date >= today && r.start_date <= in30)
     .sort((a, b) => a.start_date!.localeCompare(b.start_date!))

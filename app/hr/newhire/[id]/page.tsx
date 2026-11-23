@@ -24,6 +24,7 @@ import RevealModal, { type RevealedBanking, type RevealedPersonal, type RevealRe
 import { PHONE_CHOICE_LABELS, WORK_PHONE_PLATFORM_LABELS, formatDob } from '@/lib/personal-info'
 import { REVEAL_VISIBLE_SECONDS, type RevealGroup } from '@/lib/reveal'
 import { formatPlanDate } from '@/components/ui/PlanBadges'
+import { formatCalendarDate } from '@/lib/calendar-date'
 import { EQUIPMENT_LIST, ALL_EQUIPMENT_ITEMS } from '@/lib/equipment-items'
 import { TOTAL_ITEMS } from '@/lib/hire-status'
 import {
@@ -741,7 +742,7 @@ export default function HRNewHirePage() {
                       </svg>
                       <div>
                         <div className="hrd-info-label">Start Date</div>
-                        <div className="hrd-info-value">{hire.start_date}</div>
+                        <div className="hrd-info-value">{formatCalendarDate(hire.start_date, 'long')}</div>
                       </div>
                     </div>
 
@@ -806,7 +807,7 @@ export default function HRNewHirePage() {
                         </svg>
                         <div>
                           <div className="hrd-info-label">Form Deadline</div>
-                          <div className="hrd-info-value">{hire.form_deadline}</div>
+                          <div className="hrd-info-value">{formatCalendarDate(hire.form_deadline, 'long')}</div>
                         </div>
                       </div>
                     )}
@@ -821,7 +822,7 @@ export default function HRNewHirePage() {
                           <div className="hrd-info-label">Probation Period</div>
                           <div className="hrd-info-value">{hire.probation_period}</div>
                           {hire.probation_end_date && (
-                            <div className="hrd-info-value hh-info-sub muted">Ends {hire.probation_end_date}</div>
+                            <div className="hrd-info-value hh-info-sub muted">Ends {formatCalendarDate(hire.probation_end_date, 'long')}</div>
                           )}
                           {hire.probation_status && (
                             <div className="hh-info-sub">
@@ -1101,7 +1102,10 @@ export default function HRNewHirePage() {
 
                         {selectedForm === 'policy' && (<>
                           <dt>Signed by</dt><dd>{hire.name}</dd>
-                          <dt>Date signed</dt><dd>{hire.start_date}</dd>
+                          <dt>Date signed</dt>
+                          {hire.policy_signed_at
+                            ? <dd>{formatPlanDate(hire.policy_signed_at)}</dd>
+                            : <dd className="hh-muted">Not signed yet</dd>}
                           <dt>Policies acknowledged</dt>
                           <dd>Code of Conduct · Health &amp; Safety · Privacy · IT Use · Harassment Policy · Social Media · Conflicts of Interest</dd>
                         </>)}

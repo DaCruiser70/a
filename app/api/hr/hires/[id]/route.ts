@@ -7,6 +7,8 @@ import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { computeHireStatus, hasCompanyVehicle } from '@/lib/hire-status'
 import { formatPhone } from '@/lib/field-limits'
 import { loadGtkyState } from '@/lib/getting-to-know-you-server'
+import { torontoDate } from '@/lib/business-days'
+import { calendarDaysBetween, hireProbationEnd, todayCalendarDate } from '@/lib/calendar-date'
 import type { NewHireDetail, FormStatus } from '@/types'
 
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -60,8 +62,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     ? decryptFields({ ...personalRaw, date_of_birth: null, personal_phone: null })
     : null
 
-  const submittedDate = profile.start_date ?? profile.created_at.slice(0, 10)
-  const days = Math.max(0, Math.floor((Date.now() - new Date(submittedDate).getTime()) / 86_400_000))
+  // Calendar dates: the start date as stored, or the Toronto day the hire was created
+  const submittedDate = profile.start_date ?? torontoDate(profile.created_at)
+  const days = Math.max(0, calendarDaysBetween(submittedDate, todayCalendarDate()))
 
   const formSubmittedAt: Record<string, string | null> = {
     personal: personal?.submitted_at ?? null,
@@ -148,10 +151,12 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     reporting_manager_email: profile.reporting_manager_email  ?? null,
     form_deadline:           profile.form_deadline            ?? null,
     probation_period:        profile.probation_period         ?? null,
-    probation_end_date:      profile.probation_end_date       ?? null,
+    // Calculated from the start date and period, never read from a stored column
+    probation_end_date:      hireProbationEnd(profile),
     probation_status:        profile.probation_status         ?? null,
     employee_id:             profile.employee_id              ?? null,
     payroll_completed_at:    profile.payroll_completed_at     ?? null,
+    policy_signed_at:        policy?.agreed_at                ?? null,
     getting_to_know_you_sent_at: gtky.state === 'submitted' ? gtky.submittedAt : null,
   }
 

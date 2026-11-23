@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { useMe } from '@/lib/use-me'
 import PortalHeader from '@/components/ui/PortalHeader'
+import { formatCalendarDate } from '@/lib/calendar-date'
 
 type HireGroup = {
   hire_id: string
@@ -32,7 +33,7 @@ function HireCard({ hire, onView }: { hire: HireGroup; onView: () => void }) {
             )}
             {hire.hire_start_date && (
               <div style={{ fontSize: '11px', color: '#B0ABA4', marginTop: '2px' }}>
-                Start: {new Date(hire.hire_start_date).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}
+                Start: {formatCalendarDate(hire.hire_start_date, 'short')}
               </div>
             )}
           </div>

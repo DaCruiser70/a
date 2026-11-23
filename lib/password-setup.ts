@@ -4,6 +4,7 @@ import type { Database, PasswordSetupToken } from '@/types'
 import { decrypt, isEncrypted } from '@/lib/encrypt'
 import { send, maskRecipient } from '@/lib/mailer'
 import { welcomeEmail, passwordResetEmail } from '@/lib/email-templates'
+import { formatCalendarDate } from '@/lib/calendar-date'
 
 // Server only. One-time "set your password" links for new hires (welcome and reset).
 // The token is 32 random bytes, URL-safe; only its SHA-256 is stored (password_setup_tokens).
@@ -75,9 +76,7 @@ export async function loadRecipient(admin: Admin, userId: string): Promise<Recip
 
 // 2026-11-02 → "Monday, November 2, 2026" (a calendar date, so no time zone shift)
 export function readableDate(isoDate: string): string {
-  const d = new Date(`${isoDate.slice(0, 10)}T12:00:00Z`)
-  if (Number.isNaN(d.getTime())) return isoDate
-  return d.toLocaleDateString('en-CA', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+  return formatCalendarDate(isoDate.slice(0, 10), 'weekday')
 }
 
 function contactEmail(ciphertext: string | null): string | null {
