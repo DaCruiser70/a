@@ -179,6 +179,12 @@ export type NoticeContext = {
   section:    string | null   // item_flagged: the section label (never the note)
   taskNames:  string[]        // stakeholder_tasks_created: fixed task labels
   link:       string
+  // form_resubmitted: the form's fixed label ('Personal information', 'Security clearance', …)
+  formName?:      string | null
+  // equipment_confirmed: the item's fixed label, the confirmer's name, the Toronto date (readable)
+  itemName?:      string | null
+  confirmerName?: string | null
+  confirmedOn?:   string | null
 }
 
 type NoticeParts = { subject: string; heading: string; paragraphs: string[]; details: string[]; button: string }
@@ -307,6 +313,41 @@ function noticeParts(template: NotificationTemplate, c: NoticeContext): NoticePa
       subject: `${Name} submitted their questionnaire`, heading: 'Getting to know you questionnaire submitted',
       paragraphs: [`${Name} submitted their questionnaire. You can read it in the portal.`],
       details: [], button: 'Open the questionnaire',
+    }
+    // ── Phase 2 (Nov 23) ──
+    case 'hr_equipment_tasks_created': return {
+      subject: forName('Equipment to confirm'), heading: c.taskNames.length > 1 ? 'Equipment items to confirm' : 'An equipment item to confirm',
+      paragraphs: [`${c.taskNames.length > 1 ? 'These items need' : 'This item needs'} your confirmation for ${name}. Either of the named HR confirmers can confirm on the hire’s Equipment tab in the HR portal.`],
+      details: [...c.taskNames.map(t => `Item: ${oneLine(t)}`), ...starts], button: 'Open the equipment tab',
+    }
+    case 'clearance_changes_needed': return {
+      subject: 'Your security clearance form needs changes', heading: 'Your security clearance form needs changes',
+      paragraphs: [hi, 'Your onboarding team has asked you to update your security clearance form. See the portal for details.'],
+      details: [], button: 'Open the clearance form',
+    }
+    case 'clearance_rejected': return {
+      subject: forName('Clearance form sent back'), heading: 'Security clearance form sent back',
+      paragraphs: [`The security clearance form for ${name} was sent back to the hire for changes. They have been emailed.`],
+      details: [], button: 'Open the clearance tab',
+    }
+    case 'form_resubmitted': {
+      const form = oneLine(c.formName ?? '') || 'a form'
+      return {
+        subject: `${Name} resubmitted ${form}`, heading: 'Form resubmitted',
+        paragraphs: [`${Name} resubmitted ${form} after it was sent back. It is ready for your review in the portal.`],
+        details: [`New hire: ${name}`, `Form: ${form}`], button: 'Open the hire record',
+      }
+    }
+    case 'equipment_confirmed': {
+      const item = oneLine(c.itemName ?? '') || 'An equipment item'
+      const who  = oneLine(c.confirmerName ?? '') || 'a stakeholder'
+      const on   = c.confirmedOn ? ` on ${c.confirmedOn}` : ''
+      return {
+        subject: `${Name}: ${item} confirmed by ${who}${on}`, heading: 'Equipment item confirmed',
+        paragraphs: [`${item} for ${name} was confirmed by ${who}${on}.`],
+        details: [`New hire: ${name}`, `Item: ${item}`, `Confirmed by: ${who}`, ...(c.confirmedOn ? [`Date: ${c.confirmedOn}`] : [])],
+        button: 'Open the equipment tab',
+      }
     }
     // Built by reminderEmail() instead; this is only a safe fallback
     case 'daily_reminder': return {

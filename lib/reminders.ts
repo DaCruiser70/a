@@ -2,8 +2,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Database, FormStatus } from '@/types'
 import { REGIONS, type Region } from '@/lib/regions'
 import { businessDaysBetween, isBusinessDay, torontoDate, torontoHour } from '@/lib/business-days'
-import { TOTAL_ITEMS, computeHireStatus, hasCompanyVehicle } from '@/lib/hire-status'
-import { RETIRED_TASK_KEYS } from '@/lib/stakeholder-mapping'
+import { TOTAL_ITEMS, computeHireStatus, hasCompanyVehicle, workPermitHires } from '@/lib/hire-status'
+import { RETIRED_TASK_KEYS, isHrConfirmItem } from '@/lib/stakeholder-mapping'
 import { queueNotification, hrNotifyEmails } from '@/lib/notify'
 import { personKey, resolveTarget } from '@/lib/notify-dispatch'
 import { isHireDone, sentItemCount } from '@/lib/reminders-render'
@@ -45,7 +45,7 @@ export function reminderDue(c: Cadence, elapsed: number, sentBefore: number): bo
 
 export type Snapshot = {
   hires:           { id: string; at: string; unfinished: boolean; flagged: { form: FlagSection; at: string }[] }[]
-  tasks:           { id: string; hireId: string; assigneeId: string; at: string }[]
+  tasks:           { id: string; hireId: string; assigneeId: string; at: string; hrConfirm?: boolean }[]
   plans:           { hireId: string; managerId: string; seq: number; at: string }[]
   pm:              { hireId: string; region: Region; status: 'open' | 'claimed'; at: string; claimedBy: string | null }[]
   teams:           Partial<Record<Region, string[]>>   // active region_teams ids per region
@@ -112,7 +112,9 @@ export function planFromSnapshot(snap: Snapshot, asOf: string, history: History)
   // 2. Stakeholder tasks: to the account the task is assigned to
   for (const t of snap.tasks) {
     const ref = `st:${t.id}`
-    if (due(CADENCE.task, ref, t.at)) { add({ kind: 'stakeholder', id: t.assigneeId }, ref, s => { s.tasks = push(s.tasks, t.id) }); counts.tasks++ }
+    // HR-confirmed items (Kavi, Charmaine) are not stakeholder accounts: no personal reminder; they
+    // stay in HR's digest below
+    if (!t.hrConfirm && due(CADENCE.task, ref, t.at)) { add({ kind: 'stakeholder', id: t.assigneeId }, ref, s => { s.tasks = push(s.tasks, t.id) }); counts.tasks++ }
     if (elapsed(t.at) >= CADENCE.task.first) digest.tasks.push(t.id)
   }
 
@@ -243,11 +245,13 @@ export async function loadSnapshot(admin: Admin, opts: ScopeOptions = {}): Promi
     const eq = await all(async (a, b) => admin.from('equipment_provisioning').select('user_id, items').in('user_id', openIds).range(a, b))
     for (const e of eq) equipment[e.user_id] = e.items
   }
+  // A SIN starting with 9 adds the work permit to the required documents
+  const permit = await workPermitHires(admin, open.map(p => p.id))
 
   const hires: Snapshot['hires'] = open.map(p => {
     const f = forms[p.id] ?? {}
     const d = docs[p.id] ?? []
-    const req = { companyVehicle: hasCompanyVehicle(equipment[p.id]) }
+    const req = { companyVehicle: hasCompanyVehicle(equipment[p.id]), needsWorkPermit: permit.has(p.id) }
     const formStatuses = (['personal', 'banking', 'sin', 'policy'] as const).map(k => f[k]?.form_status ?? 'pending')
     const computed = computeHireStatus(formStatuses, d, req)
     const flagged: { form: FlagSection; at: string }[] = []
@@ -266,7 +270,7 @@ export async function loadSnapshot(admin: Admin, opts: ScopeOptions = {}): Promi
   const taskRows = await all(async (a, b) => inScope(admin.from('stakeholder_tasks').select('id, newhire_id, assigned_to, created_at, task_key')
     .eq('status', 'pending').eq('hidden_from_stakeholder', false), 'newhire_id').range(a, b))
   const tasks = taskRows.filter(t => !RETIRED_TASK_KEYS.includes(t.task_key))
-    .map(t => ({ id: t.id, hireId: t.newhire_id, assigneeId: t.assigned_to, at: torontoDate(t.created_at) }))
+    .map(t => ({ id: t.id, hireId: t.newhire_id, assigneeId: t.assigned_to, at: torontoDate(t.created_at), hrConfirm: isHrConfirmItem(t.task_key) }))
 
   // Plans not submitted, anchored on the "plan needed" notice for the current manager and assignment
   const planRows = await all(async (a, b) => inScope(admin.from('manager_plans').select('newhire_id, manager_id, assignment_seq, created_at')

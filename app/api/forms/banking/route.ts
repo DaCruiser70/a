@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
-import { afterHireFormSaved } from '@/lib/submission-server'
+import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
+import { afterHireFormSaved, afterResubmit, sentBackVersion } from '@/lib/submission-server'
 import { encrypt, decrypt } from '@/lib/encrypt'
 import { recomputeProfileStatus } from '@/lib/hire-status'
 import { extFromPath } from '@/lib/download-name'
@@ -33,6 +34,14 @@ export async function POST(request: Request) {
   const auth = await requireRole('newhire')
   if (auth instanceof NextResponse) return auth
   const { user } = auth
+
+  const limit = await rateLimit(await rateLimitKey('forms:banking', user.id), 20, 15 * 60)
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many saves in a short time. Please wait a few minutes and try again.' },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } },
+    )
+  }
 
   const read = await readJsonBody(request)
   if (!read.ok) return NextResponse.json({ error: read.status === 413 ? BODY_TOO_LARGE : INVALID_REQUEST }, { status: read.status })
@@ -66,6 +75,8 @@ export async function POST(request: Request) {
     .eq('user_id', user.id)
     .maybeSingle()
   const oldPath = existing?.void_cheque_path ?? null
+  // Was this form sent back by HR? (one "resubmitted" email to HR if so)
+  const sentBack = await sentBackVersion(admin, user.id, 'banking')
 
   // Only the columns included here are written; omitting them preserves the current values.
   let chequeColumns: Partial<Pick<BankingInfo, VoidChequeColumn>> = {}
@@ -134,6 +145,7 @@ export async function POST(request: Request) {
     message:      '<strong>New hire</strong> submitted banking &amp; direct deposit',
     performed_by: user.id,
   })
+  await afterResubmit(admin, user.id, 'banking', sentBack)
 
   if (chequeAction) {
     await admin.from('audit_log').insert({

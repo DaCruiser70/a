@@ -7,6 +7,7 @@ import { esc } from '@/lib/safe-html'
 import { CLEARANCE_KINDS, packageLocked } from '@/lib/clearance'
 import { loadClearanceRequirements } from '@/lib/clearance-server'
 import { syncClearancePackage } from '@/lib/clearance-package'
+import { queueNotification } from '@/lib/notify'
 import type { FormStatus } from '@/types'
 
 const BodySchema = z.strictObject({
@@ -54,7 +55,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   const [{ data: row }, { data: tracking }] = await Promise.all([
     admin.from('clearance_info')
-      .select('submitted_at, updated_at, rcmp_path, fingerprint_path, rcmp_review, fingerprint_review, rcmp_reject_reason, fingerprint_reject_reason')
+      .select('form_status, submitted_at, updated_at, rcmp_path, fingerprint_path, rcmp_review, fingerprint_review, rcmp_reject_reason, fingerprint_reject_reason')
       .eq('user_id', id).maybeSingle(),
     admin.from('clearance_tracking').select('package_stage').eq('newhire_id', id).maybeSingle(),
   ])
@@ -112,6 +113,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     message:      `<strong>${esc(caller?.full_name ?? 'HR')}</strong> ${action === 'approve' ? 'approved' : 'rejected'} the clearance ${FORM_LABEL[kind]}${action === 'reject' ? ` — ${esc(reason)}` : ''}`,
     performed_by: user.id,
   })
+
+  // Sent back to the hire: on the change into "flagged" only, so rejecting the second form while it
+  // is already sent back adds nothing. The update above is guarded by updated_at, so only one request
+  // gets here per change; the dedupe version (this change's time) makes a retry harmless too. The
+  // hire is told to fix the form and HR gets a record. Neither email carries the reason.
+  if (formStatus === 'flagged' && row.form_status !== 'flagged') {
+    await queueNotification({ template: 'clearance_changes_needed', hireId: id, payload: {}, version: now })
+    await queueNotification({ template: 'clearance_rejected', hireId: id, payload: {}, version: now })
+  }
 
   await syncClearancePackage(admin, id, user.id)
   return NextResponse.json({ ok: true, formStatus })

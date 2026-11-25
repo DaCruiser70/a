@@ -5,7 +5,8 @@ import { DocumentReviewBody, isUuid } from '@/lib/review-schemas'
 import { firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST } from '@/lib/field-validation'
 import { recomputeProfileStatus } from '@/lib/hire-status'
 import { syncClearancePackage } from '@/lib/clearance-package'
-import { DRIVERS_LICENSE_TYPE } from '@/lib/required-documents'
+import { DRIVERS_LICENSE_SIDES, documentDisplayLabel } from '@/lib/required-documents'
+import { esc } from '@/lib/safe-html'
 import { tryStartInsurance } from '@/lib/vehicle-server'
 import { queueNotification, queueHireApproved } from '@/lib/notify'
 
@@ -53,7 +54,7 @@ export async function PATCH(
   // Verify document belongs to the specified hire
   const { data: doc } = await admin
     .from('newhire_documents')
-    .select('id, user_id, document_type, uploaded_at')
+    .select('id, user_id, document_type, document_label, uploaded_at')
     .eq('id', documentId)
     .maybeSingle()
 
@@ -72,6 +73,14 @@ export async function PATCH(
     return NextResponse.json({ error: 'Could not save the review. Please try again.' }, { status: 500 })
   }
 
+  // The document's fixed label and the decision only (never the reason or the file name)
+  await admin.from('audit_log').insert({
+    user_id:      id,
+    action_type:  action === 'approve' ? 'green' : 'red',
+    message:      `<strong>HR</strong> marked ${esc(documentDisplayLabel(doc.document_type, doc.document_label))} as <strong>${action === 'approve' ? 'approved' : 'rejected'}</strong>`,
+    performed_by: user.id,
+  })
+
   // Documents are one of the 5 onboarding items: refresh the stored status (and payroll queueing)
   const { enteredPayrollQueue } = await recomputeProfileStatus(admin, id)
   if (enteredPayrollQueue) await queueHireApproved(id)
@@ -83,7 +92,8 @@ export async function PATCH(
   await syncClearancePackage(admin, id, user.id)
   // An approved Driver's License may be the last thing Marley's insurance step was waiting for.
   // Safe to call every time: it starts the step at most once.
-  if (action === 'approve' && doc.document_type === DRIVERS_LICENSE_TYPE) await tryStartInsurance(admin, id)
+  // Either side may be the last one approved; the database start needs both (start_vehicle_insurance)
+  if (action === 'approve' && (DRIVERS_LICENSE_SIDES as readonly string[]).includes(doc.document_type)) await tryStartInsurance(admin, id)
 
   return NextResponse.json({ ok: true })
 }

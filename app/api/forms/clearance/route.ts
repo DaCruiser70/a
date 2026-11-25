@@ -4,6 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { queueNotification } from '@/lib/notify'
+import { afterResubmit } from '@/lib/submission-server'
 import {
   CLEARANCE_FILES_BUCKET, CLEARANCE_TEMPLATES_BUCKET, CLEARANCE_TEMPLATE_FILES,
   normalizeDcn, isValidDcn, packageLocked, type ClearanceKind,
@@ -121,7 +122,7 @@ export async function POST(request: Request) {
 
   const { data: existing } = await admin
     .from('clearance_info')
-    .select('fingerprint_path, rcmp_path, submitted_at')
+    .select('fingerprint_path, rcmp_path, submitted_at, form_status, updated_at')
     .eq('user_id', user.id)
     .maybeSingle()
 
@@ -213,6 +214,11 @@ export async function POST(request: Request) {
 
   if (!existing?.submitted_at) {
     await queueNotification({ template: 'clearance_submitted', hireId: user.id, payload: {} })
+  }
+  // Sent back by HR's clearance review and now resubmitted: one email to HR. The version is the
+  // send-back's own time (the review route's guarded update), so a double click adds nothing.
+  if (existing?.form_status === 'flagged') {
+    await afterResubmit(admin, user.id, 'clearance', `clearance:${existing.updated_at}`)
   }
 
   return NextResponse.json({ ok: true })

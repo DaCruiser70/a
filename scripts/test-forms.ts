@@ -52,6 +52,8 @@ import {
 import { torontoDate } from '../lib/business-days'
 import { RECOGNITION_UNLOCK_COOKIE, readUnlock, sessionBinding, signUnlock } from '../lib/recognition-unlock'
 import { anyApprovedHire } from '../lib/recognition-hires-server'
+import { requiredDocumentSlots, sinNeedsWorkPermit, documentDisplayLabel, ID_DOCUMENT_TYPES } from '../lib/required-documents'
+import { computeDocumentsItem, computeHireStatus } from '../lib/hire-status'
 import {
   formatCalendarDate, addCalendarDays, addCalendarMonths, calendarDaysBetween, isCalendarDate,
   probationEndDate, todayCalendarDate, PROBATION_PERIODS, hireProbationEnd,
@@ -81,17 +83,17 @@ async function testDocumentsCompletion() {
   const two = [doc('td1_federal'), doc('td1_provincial')]
   check('two of three still not complete', !computeSubmission(FORMS_SENT, two).complete)
 
-  const all = [doc('td1_federal'), doc('td1_provincial'), doc('drivers_license')]
+  const all = [doc('td1_federal'), doc('td1_provincial'), doc('drivers_license'), doc('drivers_license_back')]
   const s3 = computeSubmission(FORMS_SENT, all)
   check('all required documents completes Documents', documentsAllUploaded(all) && s3.sent === 5 && s3.complete)
 
   const altId = [doc('td1_federal'), doc('td1_provincial'), doc('alternative_id')]
   check('OR rule: an Alternative ID satisfies the ID slot', computeSubmission(FORMS_SENT, altId).complete)
   check('company vehicle: an Alternative ID is not enough', !computeSubmission(FORMS_SENT, altId, { companyVehicle: true }).complete)
-  check('company vehicle: the Driver’s License completes it', computeSubmission(FORMS_SENT, all, { companyVehicle: true }).complete)
+  check('company vehicle: the Driver’s License (both sides) completes it', computeSubmission(FORMS_SENT, all, { companyVehicle: true }).complete)
   check('optional documents never complete it', !computeSubmission(FORMS_SENT, [doc('work_permit'), doc('trade_license'), doc('td1_federal')]).complete)
 
-  const rejected = [doc('td1_federal', 'rejected'), doc('td1_provincial'), doc('drivers_license')]
+  const rejected = [doc('td1_federal', 'rejected'), doc('td1_provincial'), doc('drivers_license'), doc('drivers_license_back')]
   check('a rejected document still counts as uploaded, shown as action required', documentsAllUploaded(rejected) && computeDocumentStatus(rejected) === 'flagged')
   check('rejected plus missing: flagged, and not complete', computeDocumentStatus([doc('td1_federal', 'rejected')]) === 'flagged'
     && !computeSubmission(FORMS_SENT, [doc('td1_federal', 'rejected')]).complete)
@@ -128,6 +130,7 @@ function fakeAdmin(state: FakeState) {
       const query = {
         select: () => query,
         eq: () => query,
+        in: () => query,
         insert: async () => { state.audits = (state.audits ?? 0) + 1; return { error: null } },
         maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
         then: (resolve: (v: unknown) => void) => resolve({ data: rows, error: null }),
@@ -184,7 +187,7 @@ async function testCompletionOrders() {
       for (const item of order) {
         if (item === 'documents') {
           // Documents arrive one upload at a time; each upload is its own save
-          for (const t of ['td1_federal', 'td1_provincial', 'drivers_license']) {
+          for (const t of ['td1_federal', 'td1_provincial', 'drivers_license', 'drivers_license_back']) {
             state.docs = [...state.docs, doc(t)]
             results.push(await afterHireFormSaved(fakeAdmin(state) as never, hireId))
           }
@@ -523,10 +526,56 @@ async function testServerReadsAndUploads() {
     const sentBefore = (await (await get('/api/newhire/status', hireA.cookie)).json()).submission?.sent
     await uploadDoc(hireA, 'td1_provincial')
     const sentTwo = (await (await get('/api/newhire/status', hireA.cookie)).json()).submission?.sent
-    const last = await uploadDoc(hireA, 'drivers_license')
-    const statusAll = await (await get('/api/newhire/status', hireA.cookie)).json()
+    const frontUp = await uploadDoc(hireA, 'drivers_license')
+    const statusFront = await (await get('/api/newhire/status', hireA.cookie)).json()
     check('completion: two of three required documents do not count', sentBefore === sentTwo)
-    check('completion: all three count as ONE item', last.confirmed.status === 200 && statusAll.submission?.sent === sentTwo + 1 && statusAll.documentsStatus !== 'pending')
+    check('licence: the front alone does not complete Documents, and the checklist asks for the back',
+      frontUp.confirmed.status === 200 && statusFront.submission?.sent === sentTwo && statusFront.documentsStatus === 'pending'
+      && Array.isArray(statusFront.documentsNeeded) && statusFront.documentsNeeded.join() === 'Driver’s License: back')
+    const last = await uploadDoc(hireA, 'drivers_license_back')
+    const statusAll = await (await get('/api/newhire/status', hireA.cookie)).json()
+    check('licence: the back uploads through the same signed flow (requires the Phase 3 document type to be allowed)', last.put.ok && last.confirmed.status === 200)
+    check('completion: TD1s and both licence sides count as ONE item', statusAll.submission?.sent === sentTwo + 1 && statusAll.documentsStatus !== 'pending'
+      && statusAll.documentsNeeded?.length === 0)
+    const { data: sides } = await admin.from('newhire_documents').select('document_type, document_label')
+      .eq('user_id', hireA.id).in('document_type', ['drivers_license', 'drivers_license_back'])
+    check('licence: stored with fixed labels, front and back', (sides ?? []).length === 2
+      && sides!.find(d => d.document_type === 'drivers_license')?.document_label === 'Driver’s License: front'
+      && sides!.find(d => d.document_type === 'drivers_license_back')?.document_label === 'Driver’s License: back')
+    check('upload request: the back follows the same refusal rules (bad type, too large)',
+      (await requestUpload(hireA.cookie, { slot: 'drivers_license_back', fileName: 'b.exe', contentType: 'application/x-msdownload' })).status === 400
+      && (await requestUpload(hireA.cookie, { slot: 'drivers_license_back', size: 10 * 1024 * 1024 + 1 })).status === 400)
+
+    // Work permit flag: set when a SIN starting with 9 is saved, cleared when it is edited
+    const { error: colErr } = await admin.from('sin_info').select('needs_work_permit').limit(1)
+    if (colErr) {
+      console.log('INFO  sin_info.needs_work_permit is missing: run the Phase 3 SQL, then the work permit server checks run')
+      const saved = await post('/api/forms/sin', { sin: '046454286' }, hireA.cookie)
+      check('SIN: still saves before the Phase 3 SQL is run', saved.status === 200)
+    } else {
+      const nine = (() => { for (let n = 0; n < 100000; n++) { const s9 = `9${String(10000000 + n).slice(1)}`; for (let c = 0; c <= 9; c++) if (sinChecksumValid(`${s9}${c}`)) return `${s9}${c}` } return '' })()
+      const flagOf = async () => (await admin.from('sin_info').select('needs_work_permit').eq('user_id', hireA.id).maybeSingle()).data?.needs_work_permit
+      const r9 = await post('/api/forms/sin', { sin: nine }, hireA.cookie)
+      const r9body = await r9.json().catch(() => ({}))
+      check('work permit: a SIN starting with 9 sets the flag', r9.status === 200 && await flagOf() === true && r9body.needsWorkPermit === true)
+      check('work permit: the response carries the flag, never the digits', !JSON.stringify(r9body).includes(nine) && !JSON.stringify(r9body).includes(nine.slice(0, 3)))
+      const docs9 = await (await get('/api/forms/documents', hireA.cookie)).json()
+      const st9 = await (await get('/api/newhire/status', hireA.cookie)).json()
+      check('work permit: Documents now needs it (flag sent to the page, not complete)', docs9.needs_work_permit === true
+        && st9.documentsNeeded?.includes('Work permit (your SIN starts with 9)') && st9.documentsStatus === 'pending')
+      const { data: prof9 } = await admin.from('profiles').select('status').eq('id', hireA.id).single()
+      check('work permit: the hire\'s stored status was recomputed (not approved without the permit)', prof9?.status !== 'approved')
+      const permit = await uploadDoc(hireA, 'work_permit')
+      const stPermit = await (await get('/api/newhire/status', hireA.cookie)).json()
+      check('work permit: uploading it completes Documents again', permit.confirmed.status === 200 && stPermit.documentsNeeded?.length === 0)
+      const r1 = await post('/api/forms/sin', { sin: '046454286' }, hireA.cookie)
+      check('work permit: editing the SIN to one not starting with 9 clears the flag', r1.status === 200 && await flagOf() === false
+        && (await (await get('/api/forms/documents', hireA.cookie)).json()).needs_work_permit === false)
+      const audits = ((await admin.from('audit_log').select('message').eq('user_id', hireA.id)).data ?? []).map(a => a.message)
+      check('work permit: the change is audited both ways, with no SIN digits anywhere in the audit',
+        audits.some(m => m.startsWith('A work permit is now required')) && audits.some(m => m.startsWith('A work permit is no longer required'))
+        && !audits.some(m => m.includes(nine) || m.includes('046454286') || m.includes('046 454 286')))
+    }
 
     // Void cheque: request, upload, confirm through the banking save; a forged ticket is refused
     const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
@@ -616,7 +665,7 @@ function testQuestionnaireNotCounted() {
   check('questionnaire: not one of the onboarding items', !(ONBOARDING_ITEMS as readonly string[]).includes('getting_to_know_you')
     && !(ONBOARDING_ITEMS as readonly string[]).includes('gtky') && ONBOARDING_ITEM_COUNT === 5)
   check('questionnaire: not a required item or a flag section', REQUIRED_ITEMS.length === 5 && FLAG_SECTIONS.length === 5)
-  const s = computeSubmission(FORMS_SENT, [doc('td1_federal'), doc('td1_provincial'), doc('drivers_license')])
+  const s = computeSubmission(FORMS_SENT, [doc('td1_federal'), doc('td1_provincial'), doc('drivers_license'), doc('drivers_license_back')])
   check('questionnaire: completion is the five items only', s.total === 5 && s.complete)
   // The reminder run, its renderer, completion and the hire status never read the questionnaire
   const untouched = ['lib/reminders.ts', 'lib/reminders-render.ts', 'lib/reminder-payload.ts', 'lib/submission.ts',
@@ -1397,7 +1446,90 @@ function listSource(dir: string): string[] {
   return out
 }
 
+// ── Phase 3: Driver's License front and back, work permit for a SIN starting with 9 ──
+
+function testLicenceSidesAndWorkPermit() {
+  const td1 = [doc('td1_federal'), doc('td1_provincial')]
+  const front = doc('drivers_license'), back = doc('drivers_license_back')
+  const done = (docs: HireDoc[], req = {}) => computeSubmission(FORMS_SENT, docs, req).complete
+
+  // Both sides required for the Driver's License option
+  check('licence: front and back together complete the ID', done([...td1, front, back]))
+  check('licence: the front alone is not enough', !done([...td1, front]) && computeDocumentStatus([...td1, front]) === 'pending')
+  check('licence: the back alone is not enough', !done([...td1, back]))
+  check('licence: front only says exactly what is missing', computeDocumentsItem([...td1, front]).missing.join() === 'Driver’s License: back')
+  check('licence: back only asks for the front', computeDocumentsItem([...td1, back]).missing.join() === 'Driver’s License: front')
+  check('licence: nothing uploaded names the whole ID slot', computeDocumentsItem(td1).missing.join() === 'an ID (Driver’s License front and back, or Alternative ID)')
+  check('licence: approved only when both sides are approved',
+    computeDocumentsItem([doc('td1_federal', 'approved'), doc('td1_provincial', 'approved'), doc('drivers_license', 'approved'), doc('drivers_license_back', 'approved')]).status === 'approved'
+    && computeDocumentsItem([doc('td1_federal', 'approved'), doc('td1_provincial', 'approved'), doc('drivers_license', 'approved'), back]).status === 'review')
+  check('licence: one side rejected flags the hire and names that side',
+    computeDocumentStatus([...td1, doc('drivers_license', 'rejected'), back]) === 'flagged'
+    && computeDocumentsItem([...td1, doc('drivers_license', 'rejected'), back]).flagged.join() === 'Driver’s License: front')
+  check('licence: a rejected extra licence side never flags a hire whose Alternative ID is fine',
+    computeDocumentStatus([...td1, doc('alternative_id'), doc('drivers_license', 'rejected')]) === 'review')
+
+  // Company vehicle: the licence, both sides, is the only ID
+  check('company vehicle: front alone is not enough', !done([...td1, front], { companyVehicle: true }))
+  check('company vehicle: an Alternative ID is still not enough', !done([...td1, doc('alternative_id')], { companyVehicle: true }))
+  check('company vehicle: both sides complete it', done([...td1, front, back], { companyVehicle: true }))
+
+  // Alternative ID: unchanged, a single upload
+  check('alternative ID: one upload still satisfies the ID slot', done([...td1, doc('alternative_id')]))
+  check('alternative ID: with a half licence, the Alternative ID is enough', done([...td1, front, doc('alternative_id')]))
+
+  // Work permit: a conditional required slot
+  const wp = { needsWorkPermit: true }
+  check('work permit: not required without the flag', done([...td1, front, back]) && requiredDocumentSlots({}).length === 3)
+  check('work permit: required with the flag, Documents not complete without it',
+    !done([...td1, front, back], wp) && requiredDocumentSlots(wp).length === 4
+    && computeDocumentsItem([...td1, front, back], wp).missing.join() === 'Work permit (your SIN starts with 9)')
+  check('work permit: uploaded completes Documents', done([...td1, front, back, doc('work_permit')], wp))
+  check('work permit: rejected flags Documents', computeDocumentStatus([...td1, front, back, doc('work_permit', 'rejected')], wp) === 'flagged')
+  check('work permit: with a company vehicle both rules apply',
+    !done([...td1, doc('alternative_id'), doc('work_permit')], { companyVehicle: true, needsWorkPermit: true })
+    && done([...td1, front, back, doc('work_permit')], { companyVehicle: true, needsWorkPermit: true }))
+  check('work permit: the hire status follows it (approved only with the permit approved)',
+    computeHireStatus(['approved', 'approved', 'approved', 'approved'], [doc('td1_federal', 'approved'), doc('td1_provincial', 'approved'), doc('alternative_id', 'approved')], wp).status !== 'approved'
+    && computeHireStatus(['approved', 'approved', 'approved', 'approved'], [doc('td1_federal', 'approved'), doc('td1_provincial', 'approved'), doc('alternative_id', 'approved'), doc('work_permit', 'approved')], wp).status === 'approved')
+
+  // The flag from the SIN digits at save time
+  check('work permit: a SIN starting with 9 needs one', sinNeedsWorkPermit('912345678'))
+  check('work permit: other SINs do not', !sinNeedsWorkPermit('123456782') && !sinNeedsWorkPermit('812345678') && !sinNeedsWorkPermit('') && !sinNeedsWorkPermit('9123'))
+
+  // Labels: HR, payroll and the clearance reviewer always see the side
+  check('labels: both sides are labelled', documentDisplayLabel('drivers_license', 'Driver\'s License') === 'Driver’s License: front'
+    && documentDisplayLabel('drivers_license_back', null) === 'Driver’s License: back' && documentDisplayLabel('work_permit', 'x') === 'Work Permit')
+  check('labels: a trade licence keeps the hire\'s chosen name', documentDisplayLabel('trade_license', 'HVAC License') === 'HVAC License')
+  check('uploads: the back is an upload slot with the same file rules', validSlot('document', 'drivers_license_back')
+    && JSON.stringify(allowedTypes('document', 'drivers_license_back')) === JSON.stringify(allowedTypes('document', 'drivers_license')))
+  check('clearance: both sides count as ID documents', ID_DOCUMENT_TYPES.includes('drivers_license') && ID_DOCUMENT_TYPES.includes('drivers_license_back') && ID_DOCUMENT_TYPES.includes('alternative_id'))
+
+  // Source checks: the wiring nobody can test without the browser
+  const sinRoute = readFileSync('app/api/forms/sin/route.ts', 'utf8')
+  check('SIN route: the flag is computed from the digits and saved in the same statement as the SIN',
+    /sinNeedsWorkPermit\(sinDigits\)/.test(sinRoute) && /upsert\(\{ \.\.\.row, needs_work_permit: needsWorkPermit \}/.test(sinRoute))
+  check('SIN route: the SIN is never logged, and only the flag is returned',
+    !/console\.[a-z]+\([^)]*(sinDigits|parsed\.data)/.test(sinRoute) && /needsWorkPermit \}\)/.test(sinRoute) && !/json\(\{[^}]*sinDigits/.test(sinRoute))
+  check('requirements: every status calculation reads the work permit flag (no hand-built requirements)',
+    ['app/api/hr/dashboard/route.ts', 'app/api/hr/hires/route.ts', 'app/api/manager/hires/route.ts', 'app/api/hr/hires/[id]/overview/route.ts',
+     'app/api/hr/hires/[id]/route.ts', 'lib/submission-server.ts', 'lib/reminders.ts', 'lib/hire-status.ts']
+      .every(f => !/\{ companyVehicle: (vehicleHires|hasCompanyVehicle)[^}]*\}\s*\)/.test(readFileSync(f, 'utf8'))))
+  const marley = readFileSync('app/api/stakeholder/vehicle/[hireId]/license/route.ts', 'utf8')
+  check('Marley: one side at a time, both sides approved, 60-second link, audited with the side',
+    /side: z\.enum\(\['front', 'back'\]\)/.test(marley) && /license\.status !== 'approved'/.test(marley)
+    && /getDocumentSignedUrl/.test(marley) && /Driver’s License \(\$\{side\}\)/.test(marley))
+  const docsPage = readFileSync('app/newhire/forms/documents/page.tsx', 'utf8')
+  check('Documents page: two clearly labelled licence boxes and the work permit notice',
+    docsPage.includes('docLabel="Driver\'s License: front"') && docsPage.includes('docLabel="Driver\'s License: back"')
+    && docsPage.includes('Your SIN starts with 9, so we also need a copy of your work permit.') && /needsExpiry="optional"/.test(docsPage))
+  check('SIN page: the notice and a required work permit upload when the SIN starts with 9',
+    /Your SIN starts with 9, so we also need a copy of your work permit\./.test(readFileSync('app/newhire/forms/sin/page.tsx', 'utf8'))
+    && /<WorkPermitUpload \/>/.test(readFileSync('app/newhire/forms/sin/page.tsx', 'utf8')))
+}
+
 async function main() {
+  testLicenceSidesAndWorkPermit()
   testCalendarDates()
   await testDocumentsCompletion()
   testFormOrder()

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
-import { afterHireFormSaved } from '@/lib/submission-server'
+import { afterHireFormSaved, afterResubmit, sentBackVersion } from '@/lib/submission-server'
 import { recomputeProfileStatus } from '@/lib/hire-status'
 import { z } from 'zod'
 import { FIELD_LIMITS } from '@/lib/field-limits'
@@ -16,6 +16,14 @@ export async function POST(request: Request) {
   if (auth instanceof NextResponse) return auth
   const { user } = auth
 
+  const limit = await rateLimit(await rateLimitKey('forms:policy', user.id), 20, 15 * 60)
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: 'Too many saves in a short time. Please wait a few minutes and try again.' },
+      { status: 429, headers: { 'Retry-After': String(limit.retryAfterSeconds) } },
+    )
+  }
+
   const read = await readJsonBody(request)
   if (!read.ok) return NextResponse.json({ error: read.status === 413 ? BODY_TOO_LARGE : INVALID_REQUEST }, { status: read.status })
   const parsed = BodySchema.safeParse(read.data)
@@ -23,6 +31,8 @@ export async function POST(request: Request) {
   const { signature } = parsed.data
 
   const admin = createServiceClient()
+  // Was this form sent back by HR? (one "resubmitted" email to HR if so)
+  const sentBack = await sentBackVersion(admin, user.id, 'policy')
 
   const { error } = await admin
     .from('policy_acknowledgements')
@@ -48,6 +58,7 @@ export async function POST(request: Request) {
     message:      '<strong>New hire</strong> submitted the policy acknowledgement',
     performed_by: user.id,
   })
+  await afterResubmit(admin, user.id, 'policy', sentBack)
 
   // Sent to HR on save; the save that completes every required form queues HR's notice once
   const { complete, justCompleted } = await afterHireFormSaved(admin, user.id)

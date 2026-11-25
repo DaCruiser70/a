@@ -17,7 +17,7 @@ export async function GET() {
 
   const [
     { data: profile },
-    { statuses, submission },
+    { statuses, submission, documentsNeeded },
     { data: plan },
     { data: clearance },
     gtky,
@@ -40,6 +40,8 @@ export async function GET() {
       policy:   statuses.policy,
     },
     documentsStatus: statuses.documents,
+    // Labels only, e.g. "Driver’s License: back", "Work permit (your SIN starts with 9)"
+    documentsNeeded,
     submission: { sent: submission.sent, total: submission.total, complete: submission.complete },
     clearance: clearanceRequired
       ? { required: true, status: computeClearanceStatus(clearance?.form_status) }

@@ -17,7 +17,8 @@ export const VOID_CHEQUE_BUCKET = 'void-cheques'   // same as lib/void-cheque.ts
 // Every document type the Documents page offers (the required ones and their rules live in
 // lib/required-documents.ts; the rest are optional)
 export const DOCUMENT_TYPES = [
-  'td1_federal', 'td1_provincial', 'drivers_license', 'alternative_id', 'proof_of_insurance',
+  // drivers_license is the front of the licence; drivers_license_back the back (lib/required-documents.ts)
+  'td1_federal', 'td1_provincial', 'drivers_license', 'drivers_license_back', 'alternative_id', 'proof_of_insurance',
   'cpic_background_check', 'work_permit', 'trade_license', 'safety_certification',
 ] as const
 export type DocumentType = typeof DOCUMENT_TYPES[number]

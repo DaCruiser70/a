@@ -322,6 +322,11 @@ get "[TEST → roles]" in the subject and a "Would have gone to" line; codes get
 | hire_all_set | hire | same moment | once per hire |
 | payroll_done | HR | employee ID set | once per hire |
 | stakeholder_tasks_created | the stakeholder | HR ticks equipment | once per stakeholder per batch |
+| clearance_changes_needed | hire | HR rejects a clearance form (form becomes sent back) | once per send-back |
+| clearance_rejected | HR | same moment | once per send-back |
+| form_resubmitted | HR | hire resubmits a sent-back form, document or clearance form | once per send-back (a double click sends one) |
+| equipment_confirmed | HR | a stakeholder or a named HR confirmer confirms an equipment task | once per task |
+| hr_equipment_tasks_created | the named HR confirmers (Kavi, Charmaine) | HR saves Phone, Safety Training, Benefits or Timesheet | once per batch of new items |
 | daily_reminder | hire / manager / stakeholder / PM / payroll / HR digest | daily cron, cadence rules | at most one per person per day |
 | sign-in code (direct) | the account (or the PM member) | password step | per request |
 | reveal code (direct) | the HR / clearance user | reveal request | per request |
@@ -331,7 +336,7 @@ get "[TEST → roles]" in the subject and a "Would have gone to" line; codes get
 
 **Must NEVER be in any email**: SIN, banking numbers, passwords, date of birth, addresses, phone
 numbers, flag or rejection reasons, document contents or file names, storage paths, other people's
-names beyond the hire's first name, tokens (except the one password link in a welcome / reset email)
+names beyond the hire's first name (except `equipment_confirmed`, which names the person who confirmed the item, as HR asked), tokens (except the one password link in a welcome / reset email)
 and codes (except in a code email). Tests: render every template with seeded data containing these
 values and assert none appear `U`, P1, mail.
 

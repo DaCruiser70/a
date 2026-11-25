@@ -40,5 +40,21 @@ Short and strict. These hold for every table, function and bucket.
    id). The code is not sent while no new hire has approved Personal Info. The birthday leaves the
    server as month and day only, never the year. The questionnaire PDF never contains the address
    or birthday.
-9. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
+9. **Driver's License sides and the work permit flag.** The licence is two documents:
+   `drivers_license` (the front; every licence uploaded before the split counts as the front) and
+   `drivers_license_back`. Marley's insurance view (`/api/stakeholder/vehicle/[hireId]/license`)
+   takes `?side=front|back`, never a document id, and returns a 60-second signed link only for her
+   account, at her step, with her open task, and with BOTH sides approved; every view and download
+   is audited with the side only. The work permit requirement is `sin_info.needs_work_permit`, set by
+   the SIN save route from the digits at that moment (a SIN starting with 9) and stored as a boolean
+   only: the SIN is never decrypted again for this, and no digit is logged, audited or returned.
+10. **HR-confirmed equipment items.** Mobile Phone, Safety Training, Benefits Setup and Timesheet
+   Access (`HR_CONFIRM_ITEMS`) are confirmed only by the named HR confirmers (`HR_CONFIRMER_EMAILS`:
+   Kavi, Charmaine) holding the hr role, through `POST /api/hr/hires/[id]/equipment/confirm`. Every
+   other HR user, including the shared hr@ account, is refused (403), and the stakeholder portal
+   neither lists nor confirms them. One task per hire and item; either confirmer completes it for
+   both. The stakeholder portal and the HR page use the same function (`lib/stakeholder-confirm.ts`),
+   which only confirms a pending task and records `stakeholder_tasks.confirmed_by`. Their task email
+   links to the hire's HR Equipment tab.
+11. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
    the end of `supabase/migrations/20261112_database_lockdown.sql`.

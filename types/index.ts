@@ -248,6 +248,9 @@ export type SinInfo = {
   flag_reason:  string | null
   submitted_at: string
   updated_at:   string
+  // Phase 3 SQL: true when the SIN starts with 9 (a work permit is required). Set by the SIN route
+  // when the SIN is saved; null for SINs saved before the column existed. Never the SIN itself.
+  needs_work_permit?: boolean | null
 }
 
 export type PolicyAcknowledgement = {
@@ -289,6 +292,8 @@ export type StakeholderTask = {
   task_details:            string | null
   status:                  'pending' | 'confirmed'
   confirmed_at:            string | null
+  // Phase 4 SQL: who confirmed (the stakeholder, or the named HR person for an HR-confirmed item)
+  confirmed_by?:           string | null
   completion_note_enc:     string | null
   hidden_from_stakeholder: boolean
   created_at:              string
@@ -570,7 +575,7 @@ export type Database = {
           completion_note_enc?:     string | null
           hidden_from_stakeholder?: boolean
         }
-        Update: Partial<Pick<StakeholderTask, 'status' | 'confirmed_at' | 'completion_note_enc' | 'hidden_from_stakeholder'>>
+        Update: Partial<Pick<StakeholderTask, 'status' | 'confirmed_at' | 'confirmed_by' | 'completion_note_enc' | 'hidden_from_stakeholder'>>
         Relationships: []
       }
     }

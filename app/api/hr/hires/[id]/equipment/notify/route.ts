@@ -10,7 +10,8 @@ const EQUIPMENT_KEYS: string[] = ALL_EQUIPMENT_ITEMS.map(i => i.id)
 const NotifyBody = z.strictObject({
   newlyCheckedItems: z.array(z.string().max(60).refine(k => EQUIPMENT_KEYS.includes(k))).max(EQUIPMENT_KEYS.length),
 })
-import { STAKEHOLDER_MAP, EQUIPMENT_LABELS } from '@/lib/stakeholder-mapping'
+import { STAKEHOLDER_MAP, EQUIPMENT_LABELS, isHrConfirmItem } from '@/lib/stakeholder-mapping'
+import { activeHrConfirmers, type HrConfirmer } from '@/lib/hr-confirmers'
 import { startVehicleRequest } from '@/lib/vehicle-server'
 import { queueNotification } from '@/lib/notify'
 
@@ -44,6 +45,9 @@ export async function POST(
   let tasksCreated = 0
   // New tasks per stakeholder, for one notice each (one email even when one person gets two tasks)
   const createdFor = new Map<string, string[]>()
+  // HR-confirmed items: one task per item for the named HR confirmers, one notice to both of them
+  const hrKeys: string[] = []
+  let confirmers: HrConfirmer[] | null = null
 
   for (const key of newlyCheckedItems) {
     // Company Vehicle is a sequence: only Rob's task now; Heather and Marley follow in turn
@@ -51,6 +55,27 @@ export async function POST(
       if ((await startVehicleRequest(admin, hireId, user.id)) === 'started') tasksCreated++
       continue
     }
+    // Phone, Safety Training, Benefits, Timesheet: ONE task for the hire and item, confirmed by either
+    // named HR confirmer on the HR page (lib/stakeholder-confirm.ts). The row is assigned to the first
+    // active confirmer by email; who actually confirmed is stored when it is confirmed.
+    if (isHrConfirmItem(key)) {
+      if (!confirmers) {
+        try { confirmers = await activeHrConfirmers(admin) } catch { confirmers = [] }
+      }
+      if (confirmers.length === 0) { console.warn('[notify] no active named HR confirmer: HR-confirmed item skipped'); continue }
+      const { data: existing } = await admin.from('stakeholder_tasks').select('id')
+        .eq('newhire_id', hireId).eq('task_key', key).limit(1).maybeSingle()
+      if (existing) continue
+      const { error: hrInsertError } = await admin.from('stakeholder_tasks').insert({
+        newhire_id: hireId, assigned_to: confirmers[0].id, task_key: key, task_name: EQUIPMENT_LABELS[key] ?? key,
+        task_details: null, status: 'pending', confirmed_at: null,
+      })
+      if (hrInsertError) { console.error(`[notify] HR task insert failed (code ${hrInsertError.code})`); continue }
+      tasksCreated++
+      hrKeys.push(key)
+      continue
+    }
+
     const emails = STAKEHOLDER_MAP[key]
     if (!emails || emails.length === 0) continue
 
@@ -99,6 +124,11 @@ export async function POST(
   for (const [assigneeId, keys] of createdFor) {
     const taskKeys = [...new Set(keys)].sort()
     await queueNotification({ template: 'stakeholder_tasks_created', hireId, payload: { assigneeId, taskKeys }, version: taskKeys.join('+') })
+  }
+
+  if (hrKeys.length > 0) {
+    const taskKeys = [...new Set(hrKeys)].sort()
+    await queueNotification({ template: 'hr_equipment_tasks_created', hireId, payload: { taskKeys }, version: taskKeys.join('+') })
   }
 
   return NextResponse.json({ ok: true, tasksCreated })

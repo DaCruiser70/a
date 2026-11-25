@@ -481,4 +481,23 @@ button.hh-area:focus-visible { outline: 3px solid var(--color-gold); outline-off
 .hh-access-actions { display: flex; gap: var(--s2); flex-wrap: wrap; }
 
 /* Marley's insurance dialog: View / Download for the hire's Driver's License. Tokens only. */
-.vh-license-actions { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: var(--s2); }
+.vh-license-actions { display: flex; gap: var(--s2); flex-wrap: wrap; margin-top: var(--s2); align-items: center; }
+/* One row per side: "Front" / "Back" then its buttons */
+.vh-license-side { min-width: 3.5rem; font-size: 13px; font-weight: 600; color: var(--color-text); }
+
+/* HR confirmations (Phase 4): the named HR confirmers confirm items in the stakeholder style.
+   The dialog matches the stakeholder portal's confirm dialog. Tokens only. */
+.hh-confirm-item {
+  margin-top: var(--s2); padding: 10px 14px; border-radius: var(--r-sm);
+  background: var(--color-navy-faint); border: 1px solid var(--color-border-md);
+  font-weight: 600; font-size: 14px; color: var(--color-navy); overflow-wrap: anywhere;
+}
+.hh-confirm-for { margin: var(--s2) 0 var(--s3); font-size: 12px; line-height: 1.5; color: var(--color-text-3); }
+.hh-confirm-label { display: block; font-size: 12px; font-weight: 600; color: var(--color-text); margin-bottom: 6px; }
+.hh-confirm-optional { font-weight: 400; color: var(--color-text-3); }
+.hh-confirm-note {
+  width: 100%; box-sizing: border-box; resize: vertical; padding: 10px 12px; font: inherit; font-size: 13px;
+  line-height: 1.5; color: var(--color-text); border: 1.5px solid var(--color-border-md); border-radius: var(--r-sm);
+}
+.hh-confirm-note:focus-visible { outline: 2px solid var(--color-navy); outline-offset: 2px; }
+.hh-confirm-enc { margin: 4px 0 0; font-size: 11px; color: var(--color-text-3); }

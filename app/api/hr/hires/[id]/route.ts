@@ -4,7 +4,7 @@ import { requireRole } from '@/lib/roles'
 import { decryptFields } from '@/lib/encrypt'
 import { esc } from '@/lib/safe-html'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
-import { computeHireStatus, hasCompanyVehicle } from '@/lib/hire-status'
+import { computeHireStatus, documentRequirements } from '@/lib/hire-status'
 import { formatPhone } from '@/lib/field-limits'
 import { loadGtkyState } from '@/lib/getting-to-know-you-server'
 import { torontoDate } from '@/lib/business-days'
@@ -86,7 +86,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   const computed = computeHireStatus(
     [formStatuses.personal, formStatuses.banking, formStatuses.sin, formStatuses.policy], docs ?? [],
-    { companyVehicle: hasCompanyVehicle(equipment?.items) })
+    await documentRequirements(admin, id))
 
   const flagReasons: Record<string, string | null> = {
     personal: personal?.flag_reason ?? null,

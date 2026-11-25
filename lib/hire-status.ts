@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { FormStatus, HireStatus, Database } from '@/types'
-import { requiredDocumentSlots, type DocumentRequirements } from './required-documents'
+import { requiredDocumentSlots, DOCUMENT_TYPE_LABELS, type DocumentRequirements, type RequiredDocumentSlot } from './required-documents'
 
 export const HIRE_STATUS_LABELS: Record<HireStatus, string> = {
   'not-started':  'Not Started',
@@ -24,20 +24,54 @@ export type DocumentsItem = {
   flagged:          string[]                      // labels of slots rejected and waiting on the hire
 }
 
-// One slot: approved if any accepted type is approved; otherwise in review if any is awaiting HR;
-// otherwise flagged if one was rejected; otherwise missing. So with two IDs uploaded, one approved
-// is enough and a rejected extra ID never flags the hire.
-function slotState(types: readonly string[], docs: HireDoc[]): SlotState {
-  const mine = docs.filter(d => types.includes(d.document_type))
+// One document type: approved if any copy is approved; otherwise in review if any is awaiting HR;
+// otherwise flagged if one was rejected; otherwise missing
+function typeState(type: string, docs: HireDoc[]): SlotState {
+  const mine = docs.filter(d => d.document_type === type)
   if (mine.some(d => d.form_status === 'approved')) return 'approved'
   if (mine.some(d => d.form_status === 'review'))   return 'review'
   if (mine.some(d => d.form_status === 'rejected')) return 'flagged'
   return 'missing'
 }
 
-// req: what changes the required slots for this hire (a company vehicle needs the Driver's License)
+// One option (a set of types that must all be on file): approved when every type is approved;
+// flagged when any is rejected; missing when any is not uploaded; otherwise waiting on HR. So the
+// front of a licence alone is "missing" (the back is still to come), never "in review".
+function optionState(types: readonly string[], docs: HireDoc[]): SlotState {
+  const states = types.map(t => typeState(t, docs))
+  if (states.every(s => s === 'approved')) return 'approved'
+  if (states.includes('flagged')) return 'flagged'
+  if (states.includes('missing')) return 'missing'
+  return 'review'
+}
+
+// One slot: met by any one option. Approved if any option is approved; otherwise in review if any is
+// complete and awaiting HR; otherwise flagged; otherwise missing. So with two IDs uploaded, one
+// approved is enough and a rejected extra ID never flags the hire.
+function slotState(s: RequiredDocumentSlot, docs: HireDoc[]): SlotState {
+  const states = s.options.map(o => optionState(o, docs))
+  for (const want of ['approved', 'review', 'flagged'] as const) if (states.includes(want)) return want
+  return 'missing'
+}
+
+// What the hire still has to do for a slot, named as precisely as possible: when one option is
+// started (the front of a licence is on file), its remaining types ("Driver’s License: back");
+// otherwise the slot's own label
+function slotNeeds(s: RequiredDocumentSlot, docs: HireDoc[], want: 'missing' | 'flagged'): string {
+  for (const o of s.options) {
+    const states = o.map(t => typeState(t, docs))
+    if (o.length > 1 && states.some(x => x !== 'missing') && states.includes(want)) {
+      return o.filter((_, i) => states[i] === want).map(t => DOCUMENT_TYPE_LABELS[t] ?? t).join(' and ')
+    }
+  }
+  return s.label
+}
+
+// req: what changes the required slots for this hire (a company vehicle needs the Driver's License,
+// both sides; a SIN starting with 9 adds the work permit)
 export function computeDocumentsItem(docs: HireDoc[], req: DocumentRequirements = {}): DocumentsItem {
-  const slots = requiredDocumentSlots(req).map(s => ({ key: s.key, label: s.label, short: s.short, state: slotState(s.types, docs) }))
+  const defs  = requiredDocumentSlots(req)
+  const slots = defs.map(s => ({ key: s.key, label: s.label, short: s.short, state: slotState(s, docs) }))
   const status: FormStatus =
     slots.every(s => s.state === 'approved') ? 'approved'
     : slots.some(s => s.state === 'flagged') ? 'flagged'
@@ -48,8 +82,8 @@ export function computeDocumentsItem(docs: HireDoc[], req: DocumentRequirements 
     slots,
     approvedRequired: slots.filter(s => s.state === 'approved').length,
     totalRequired:    slots.length,
-    missing:          slots.filter(s => s.state === 'missing').map(s => s.label),
-    flagged:          slots.filter(s => s.state === 'flagged').map(s => s.label),
+    missing:          defs.filter((_, i) => slots[i].state === 'missing').map(s => slotNeeds(s, docs, 'missing')),
+    flagged:          defs.filter((_, i) => slots[i].state === 'flagged').map(s => slotNeeds(s, docs, 'flagged')),
   }
 }
 
@@ -118,17 +152,42 @@ export async function companyVehicleHires(admin: SupabaseClient<Database>, ids: 
   return new Set((data ?? []).filter(r => hasCompanyVehicle(r.items)).map(r => r.user_id))
 }
 
+// The hires (of ids) whose SIN starts with 9: sin_info.needs_work_permit, stored by the SIN route
+// when the SIN is saved. The SIN itself is never read here. Until the column exists (Phase 3 SQL),
+// nobody needs a work permit and a warning is logged once.
+let warnedNoColumn = false
+export async function workPermitHires(admin: SupabaseClient<Database>, ids: string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set()
+  const { data, error } = await admin.from('sin_info').select('user_id, needs_work_permit').in('user_id', ids)
+  if (error) {
+    if (!warnedNoColumn) console.warn(`[documents] work permit flag unavailable (code ${error.code}): run the Phase 3 SQL`)
+    warnedNoColumn = true
+    return new Set()
+  }
+  return new Set((data ?? []).filter(r => r.needs_work_permit === true).map(r => r.user_id))
+}
+
+// What changes each hire's required documents (company vehicle, work permit). One pair of queries
+// for a whole list. Every status calculation uses this, so the rules are the same everywhere.
+export async function documentRequirementsFor(admin: SupabaseClient<Database>, ids: string[]): Promise<Map<string, DocumentRequirements>> {
+  const [vehicle, permit] = await Promise.all([companyVehicleHires(admin, ids), workPermitHires(admin, ids)])
+  return new Map(ids.map(id => [id, { companyVehicle: vehicle.has(id), needsWorkPermit: permit.has(id) }]))
+}
+
+export async function documentRequirements(admin: SupabaseClient<Database>, id: string): Promise<DocumentRequirements> {
+  return (await documentRequirementsFor(admin, [id])).get(id) ?? {}
+}
+
 // Loads what computeHireStatus needs for one hire. Server only (pass the service client).
 export async function loadHireStatusInputs(admin: SupabaseClient<Database>, userId: string) {
-  const [pi, bi, si, po, docs, equipment] = await Promise.all([
+  const [pi, bi, si, po, docs, req] = await Promise.all([
     admin.from('personal_info').select('form_status').eq('user_id', userId).maybeSingle(),
     admin.from('banking_info').select('form_status').eq('user_id', userId).maybeSingle(),
     admin.from('sin_info').select('form_status').eq('user_id', userId).maybeSingle(),
     admin.from('policy_acknowledgements').select('form_status').eq('user_id', userId).maybeSingle(),
     admin.from('newhire_documents').select('document_type, form_status').eq('user_id', userId),
-    admin.from('equipment_provisioning').select('items').eq('user_id', userId).maybeSingle(),
+    documentRequirements(admin, userId),
   ])
-  const req: DocumentRequirements = { companyVehicle: hasCompanyVehicle(equipment.data?.items) }
   return {
     forms: [pi.data?.form_status, bi.data?.form_status, si.data?.form_status, po.data?.form_status] as (FormStatus | undefined)[],
     docs:  (docs.data ?? []) as HireDoc[],

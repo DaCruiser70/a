@@ -161,6 +161,10 @@
 .form-label-required {
   color:#C8920A;font-size:13px;line-height:1;
 }
+/* "(optional)" after a label: the text says it, no colour needed */
+.form-label-optional {
+  font-weight:600;letter-spacing:0;text-transform:none;color:var(--color-text-3);
+}
 
 .form-label-encrypted {
   display:inline-flex;align-items:center;gap:4px;
@@ -506,3 +510,9 @@ select.form-input {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
+
+/* SIN page: the work permit upload (SIN starting with 9). Stacks at every width. */
+.work-permit-upload { display: flex; flex-direction: column; gap: var(--s2); }
+.work-permit-upload input[type="file"] { padding: var(--s2); max-width: 100%; }
+.work-permit-upload input:focus-visible,
+.work-permit-upload button:focus-visible { outline: 2px solid var(--color-navy); outline-offset: 2px; }

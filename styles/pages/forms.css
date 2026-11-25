@@ -310,6 +310,11 @@
   font-size: 13px; color: #888780;
   font-weight: 400; line-height: 1.5;
 }
+/* Documents card: what is still to upload or fix ("Still needed: …"); text carries the meaning */
+.form-card-needed {
+  margin-top: 6px; font-size: 13px; font-weight: 600; line-height: 1.5;
+  color: var(--color-text); overflow-wrap: anywhere;
+}
 
 .form-card-meta {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

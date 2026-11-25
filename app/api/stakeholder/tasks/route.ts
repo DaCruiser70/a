@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
-import { RETIRED_TASK_KEYS } from '@/lib/stakeholder-mapping'
+import { RETIRED_TASK_KEYS, HR_CONFIRM_ITEMS } from '@/lib/stakeholder-mapping'
 
 export async function GET() {
   const auth = await requireRole('stakeholder')
@@ -18,6 +18,8 @@ export async function GET() {
     .eq('assigned_to', user.id)
     .eq('hidden_from_stakeholder', false)
     .not('task_key', 'in', `(${RETIRED_TASK_KEYS.join(',')})`)
+    // HR-confirmed items are confirmed on the HR page only: never listed in the stakeholder portal
+    .not('task_key', 'in', `(${HR_CONFIRM_ITEMS.join(',')})`)
     .order('created_at', { ascending: true })
 
   if (!tasks || tasks.length === 0) {

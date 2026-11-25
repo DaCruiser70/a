@@ -15,6 +15,15 @@
 // (A variable already set in the shell wins over the same one in .env.local.)
 
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { applyFormStatus } from '../lib/form-status'
+import { afterResubmit } from '../lib/submission-server'
+import { loadSnapshot } from '../lib/reminders'
+import { hireReminderState } from '../lib/reminders-render'
+import { sinChecksumValid } from '../lib/field-limits'
+import { torontoDate } from '../lib/business-days'
+import { formatCalendarDate } from '../lib/calendar-date'
+import { HR_CONFIRM_ITEMS, isHrConfirmerEmail } from '../lib/stakeholder-mapping'
 import { createServiceClient } from '../lib/supabase/server'
 import { queueNotification, hrNotifyEmails, dueNow } from '../lib/notify'
 import { dispatchNotifications, mergeRecipients, resolveRecipients, type Recipient } from '../lib/notify-dispatch'
@@ -265,6 +274,10 @@ async function main() {
   }
 
   await testPmRouting()
+  const { data: manager } = await admin.from('managers').select('id').limit(1).single()
+  if (!manager) throw new Error('no manager row to test with')
+  await testPhase2(manager)
+  await testPhase4()
   await testCleanup()
 }
 
@@ -399,6 +412,351 @@ async function testPmRouting() {
   // Greeting
   check('greeting: team name is shown whole', pmGreetingName('New Brunswick Team') === 'New Brunswick Team' && pmGreetingName('New Brunswick') === 'New Brunswick')
   check('greeting: a person gets their first name', pmGreetingName('Jane Doe') === 'Jane')
+}
+
+// ── Phase 2 (Nov 23): the missing notices ──
+// 2. HR sending the clearance form back emails the hire and HR (once per send-back, never the reason).
+// 3. A hire resubmitting a sent-back form emails HR once, even on a double click; reminders stop.
+// 4. Every equipment task confirmed emails HR once: item, confirmer, Toronto date.
+// Contents are checked on the exact message the dispatcher builds (a capturing sender; nothing is
+// sent). Items 2 to 4 go through the real routes, so they need the app running in console mode.
+
+type Captured = { recipients: string[]; subject: string; html: string; text: string }
+
+// Runs the real dispatcher on these rows with a sender that only records the message
+async function capture(ids: string[]): Promise<Captured[]> {
+  const out: Captured[] = []
+  await admin.from('notification_outbox').update({ send_after: dueNow() }).in('id', ids)
+  await dispatchNotifications({
+    onlyIds: ids, limit: ids.length,
+    deps: { send: async (msg: NoticeMessage) => {
+      out.push({ recipients: msg.recipients.map(r => r.toLowerCase()), subject: msg.subject, html: msg.html, text: msg.text })
+      return { outcome: 'sent' }
+    } },
+  })
+  return out
+}
+
+const outboxFor = async (hireId: string, template: string) => (await admin.from('notification_outbox')
+  .select('id, audience, payload, dedupe_key, status').eq('newhire_id', hireId).eq('template', template)
+  .order('created_at', { ascending: true })).data ?? []
+
+// A valid test SIN (checksum ok, starts with 1): never a real number, never printed
+function testSin(): string {
+  for (let n = 10000000; n < 10010000; n++) {
+    for (let c = 0; c <= 9; c++) {
+      const s = `1${String(n).slice(1)}${c}`
+      if (sinChecksumValid(s)) return s
+    }
+  }
+  throw new Error('no test SIN')
+}
+
+async function testPhase2(manager: { id: string }) {
+  const hrEmails = hrNotifyEmails().map(e => e.toLowerCase()).sort()
+  const NAME = `Selftest Phasetwo ${runId}`
+
+  // A temporary hire with a PSPC & RCMP plan
+  const { data: h, error: hErr } = await admin.auth.admin.createUser({
+    email: `selftest-p2-${runId}@example.com`, password: randomBytes(32).toString('base64url'), email_confirm: true,
+    app_metadata: { role: 'newhire', roles: ['newhire'] }, user_metadata: { full_name: NAME },
+  })
+  if (hErr || !h.user) throw new Error('could not create the phase 2 test hire')
+  tempUserIds.push(h.user.id)
+  const hireId = h.user.id
+  await admin.from('profiles').update({ role: 'newhire', roles: ['newhire'], full_name: NAME, region: 'Ontario' }).eq('id', hireId)
+
+  // ── These go through the real routes, so they need the running app ──
+  const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+    console.log('INFO  the app is not running: clearance, resubmission and equipment route checks skipped (start it and run again)')
+    return
+  }
+
+  const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+  async function cookieFor(id: string, email: string, password: string, otp: boolean): Promise<string> {
+    const anon = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { data: signedIn } = await anon.auth.signInWithPassword({ email, password })
+    if (!signedIn.session) throw new Error('could not sign in a test account')
+    const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+    const chunks = value.match(/.{1,3180}/g) ?? []
+    return [
+      ...(chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)),
+      ...(otp ? [`${OTP_SESSION_COOKIE}=${await signOtpSession(id)}`] : []),
+    ].join('; ')
+  }
+  async function account(role: 'hr' | 'stakeholder', label: string, fullName: string) {
+    const email = `selftest-p2-${label}-${runId}@example.com`
+    const password = randomBytes(24).toString('base64url')
+    const { data: u, error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { role, roles: [role] }, user_metadata: { full_name: fullName },
+    })
+    if (error || !u.user) throw new Error('could not create a test account')
+    tempUserIds.push(u.user.id)
+    await admin.from('profiles').update({ role, roles: [role], full_name: fullName }).eq('id', u.user.id)
+    return { id: u.user.id, cookie: await cookieFor(u.user.id, email, password, true) }
+  }
+  // The hire signs in with a password set here (newhire sessions carry no otp_session)
+  const hirePassword = randomBytes(24).toString('base64url')
+  await admin.auth.admin.updateUserById(hireId, { password: hirePassword })
+  const hireCookie = await cookieFor(hireId, `selftest-p2-${runId}@example.com`, hirePassword, false)
+  const hr = await account('hr', 'hr', `Selftest Hrperson ${runId}`)
+  const STAKE_NAME = `Selftest Confirmer ${runId}`
+  const stake = await account('stakeholder', 'st', STAKE_NAME)
+  const send = (path: string, method: 'POST' | 'PATCH', body: unknown, cookie: string) => fetch(`${base}${path}`, {
+    method, headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body),
+  })
+
+  // ── 2. HR sends the clearance form back ──
+  const REASON = `Selftest reason ${runId} never emailed`
+  await admin.from('manager_plans').insert({ newhire_id: hireId, manager_id: manager.id, status: 'submitted', clearance_type: 'rcmp' })
+  await admin.from('clearance_info').insert({
+    user_id: hireId, form_status: 'review', submitted_at: new Date().toISOString(), rcmp_path: `${hireId}/selftest-rcmp.pdf`, rcmp_review: 'pending',
+  } as never)
+  const reject = () => send(`/api/hr/hires/${hireId}/clearance/review`, 'POST', { kind: 'rcmp', action: 'reject', reason: REASON }, hr.cookie)
+  const [r1, r2] = await Promise.all([reject(), reject()])   // a double click
+  check('clearance: a double-clicked reject saves once (one 200, one 409)', [r1.status, r2.status].sort().join() === '200,409')
+  const toHire = await outboxFor(hireId, 'clearance_changes_needed')
+  const toHr   = await outboxFor(hireId, 'clearance_rejected')
+  check('clearance: the hire is emailed once, HR once', toHire.length === 1 && toHr.length === 1
+    && toHire[0].audience.join() === 'hire' && toHr[0].audience.join() === 'hr')
+  check('clearance: neither queued row holds the reason', !JSON.stringify([...toHire, ...toHr]).includes('Selftest reason'))
+  const again = await reject()   // already sent back: rejecting again adds nothing
+  check('clearance: rejecting again while it is sent back adds no email', again.status === 200
+    && (await outboxFor(hireId, 'clearance_changes_needed')).length === 1 && (await outboxFor(hireId, 'clearance_rejected')).length === 1)
+  const cm = await capture([toHire[0].id, toHr[0].id])
+  const hireMsg = cm.find(m => m.subject === 'Your security clearance form needs changes')
+  const hrMsg   = cm.find(m => m.subject.startsWith('Clearance form sent back'))
+  check('clearance: the hire\'s email goes to the hire only', !!hireMsg && hireMsg.recipients.length === 1 && hireMsg.recipients[0] === `selftest-p2-${runId}@example.com`)
+  check('clearance: HR\'s email goes to the HR addresses only', !!hrMsg && hrMsg.recipients.slice().sort().join() === hrEmails.join())
+  check('clearance: neither email carries the reason', cm.length === 2 && cm.every(m => !m.html.includes('Selftest reason') && !m.text.includes('Selftest reason')))
+  check('clearance: links go to the hire\'s clearance form and HR\'s clearance tab',
+    !!hireMsg?.text.includes('/newhire/forms/clearance') && !!hrMsg?.text.includes(`/hr/newhire/${hireId}?tab=clearance`))
+
+  // Clearance resubmitted after a send-back: the route's call, and the helper's once-only behaviour
+  const clearanceRoute = readFileSync('app/api/forms/clearance/route.ts', 'utf8')
+  check('clearance: the clearance form route emails HR on a resubmission after a send-back',
+    /existing\?\.form_status === 'flagged'[\s\S]{0,200}afterResubmit\(admin, user\.id, 'clearance', `clearance:\$\{existing\.updated_at\}`\)/.test(clearanceRoute))
+  const v = `clearance:selftest-${runId}`
+  const once = await Promise.all([afterResubmit(admin, hireId, 'clearance', v), afterResubmit(admin, hireId, 'clearance', v)])
+  check('clearance: a resubmission notice is queued once for one send-back', once.filter(Boolean).length === 1
+    && (await outboxFor(hireId, 'form_resubmitted')).filter(r => r.dedupe_key.endsWith(v)).length === 1)
+
+  // ── 3. A sent-back form resubmitted (SIN), double-clicked ──
+  const sin = testSin()
+  const submitSin = () => send('/api/forms/sin', 'POST', { sin }, hireCookie)
+  check('resubmit: the first SIN submission is accepted', (await submitSin()).status === 200)
+  const resubmittedBefore = (await outboxFor(hireId, 'form_resubmitted')).length
+  check('resubmit: a first submission (never sent back) emails nobody', resubmittedBefore === 1)   // only the clearance one above
+  await applyFormStatus(admin, hireId, 'sin', 'flagged', REASON, hr.id, 'HR')
+  const flaggedSnap = (await loadSnapshot(admin, { hireIds: [hireId] })).hires.find(x => x.id === hireId)
+  check('resubmit: while sent back, the hire is due flagged-form reminders', !!flaggedSnap?.flagged.some(f => f.form === 'sin')
+    && (await hireReminderState(admin, hireId)).flagged.includes('sin'))
+  const [s1, s2] = await Promise.all([submitSin(), submitSin()])   // the double click
+  check('resubmit: both clicks are accepted', s1.status === 200 && s2.status === 200)
+  const sinRows = (await outboxFor(hireId, 'form_resubmitted')).filter(r => (r.payload as { section?: string }).section === 'sin')
+  check('resubmit: a double click sends ONE email to HR', sinRows.length === 1 && sinRows[0].audience.join() === 'hr')
+  check('resubmit: the queued row holds the section only', JSON.stringify(sinRows[0]?.payload) === '{"section":"sin"}')
+  check('resubmit: one audit entry for the resubmission', ((await admin.from('audit_log').select('message').eq('user_id', hireId)).data ?? [])
+    .filter(a => a.message.includes('resubmitted SIN after it was sent back')).length === 1)
+  const afterSnap = (await loadSnapshot(admin, { hireIds: [hireId] })).hires.find(x => x.id === hireId)
+  check('resubmit: flagged-form reminders stop once it is resubmitted (planned and at send time)',
+    !afterSnap?.flagged.some(f => f.form === 'sin') && !(await hireReminderState(admin, hireId)).flagged.includes('sin'))
+  await submitSin()
+  check('resubmit: saving again while in review adds nothing', (await outboxFor(hireId, 'form_resubmitted')).filter(r => (r.payload as { section?: string }).section === 'sin').length === 1)
+  await applyFormStatus(admin, hireId, 'sin', 'flagged', REASON, hr.id, 'HR')
+  await submitSin()
+  check('resubmit: the next send-back and fix emails HR again', (await outboxFor(hireId, 'form_resubmitted')).filter(r => (r.payload as { section?: string }).section === 'sin').length === 2)
+  const [rm] = await capture([sinRows[0].id])
+  check('resubmit: "[Hire name] resubmitted [form name]" to HR only', !!rm && rm.subject === `${NAME} resubmitted SIN` && rm.recipients.slice().sort().join() === hrEmails.join())
+  check('resubmit: links to the hire\'s HR page', !!rm?.text.includes(`/hr/newhire/${hireId}`))
+  check('resubmit: no SIN digits or reason anywhere in the email', !!rm && ![rm.subject, rm.html, rm.text].some(t => t.includes(sin) || t.includes('Selftest reason')))
+
+  // ── 4. Equipment confirmed by a stakeholder, double-clicked, with a note ──
+  const NOTE = `Selftest private note ${runId}`
+  const { data: task } = await admin.from('stakeholder_tasks').insert({
+    newhire_id: hireId, assigned_to: stake.id, task_key: 'laptop', task_name: 'Laptop / Computer', status: 'pending', task_details: null, confirmed_at: null,
+  }).select('id').single()
+  if (!task) throw new Error('could not create the test task')
+  const confirm = () => send(`/api/stakeholder/tasks/${task.id}`, 'PATCH', { note: NOTE }, stake.cookie)
+  const [c1, c2] = await Promise.all([confirm(), confirm()])
+  check('equipment: a double-clicked confirm saves once (one 200, one 409)', [c1.status, c2.status].sort().join() === '200,409')
+  const eq = await outboxFor(hireId, 'equipment_confirmed')
+  check('equipment: HR is emailed exactly once for the item', eq.length === 1 && eq[0].audience.join() === 'hr')
+  check('equipment: the queued row holds ids only', JSON.stringify(eq[0]?.payload) === JSON.stringify({ taskId: task.id, confirmedBy: stake.id }))
+  check('equipment: one audit entry, the item label only', ((await admin.from('audit_log').select('message').eq('user_id', hireId)).data ?? [])
+    .filter(a => a.message === '<strong>Stakeholder</strong> confirmed Laptop / Computer').length === 1)
+  const { data: confirmedTask } = await admin.from('stakeholder_tasks').select('confirmed_at').eq('id', task.id).single()
+  const day = formatCalendarDate(torontoDate(confirmedTask!.confirmed_at!), 'long')
+  const [em] = await capture([eq[0].id])
+  check('equipment: "[Hire]: [item] confirmed by [person] on [date]" (Toronto calendar date)',
+    !!em && em.subject === `${NAME}: Laptop / Computer confirmed by ${STAKE_NAME} on ${day}`)
+  check('equipment: to HR only, linking to the hire\'s equipment tab', !!em && em.recipients.slice().sort().join() === hrEmails.join()
+    && em.text.includes(`/hr/newhire/${hireId}?tab=equipment`))
+  check('equipment: the confirmer\'s note never appears', !!em && ![em.subject, em.html, em.text].some(t => t.includes('Selftest private note')))
+
+  // No address in any phase 2 outbox row
+  const all = (await admin.from('notification_outbox').select('payload, dedupe_key').eq('newhire_id', hireId)).data ?? []
+  check('phase 2: no queued row holds an address, a name, a reason or a note',
+    !JSON.stringify(all).includes('@') && !JSON.stringify(all).includes('Selftest '))
+}
+
+// ── Phase 4 (Nov 23): HR equipment confirmation by the named HR confirmers ──
+// Two temporary "named confirmers" stand in for Kavi and Charmaine through TEST_HR_CONFIRMER_EMAILS
+// (honoured outside production only, and only for @example.com addresses). The dev server must be
+// started with the same value, or the route checks are skipped with a note.
+const TEST_CONFIRMERS = ['selftest-hrconfirm-a@example.com', 'selftest-hrconfirm-b@example.com']
+
+async function testPhase4() {
+  // Pure rules
+  check('hr confirm: the four HR-confirmed items', HR_CONFIRM_ITEMS.join() === 'phone,training,benefits,timesheet')
+  check('hr confirm: only Kavi and Charmaine (case-insensitive), never hr@ or a stakeholder',
+    isHrConfirmerEmail('KJegatheesan@aemltd.com') && isHrConfirmerEmail('ccamannong@AEMLTD.com')
+    && !isHrConfirmerEmail('hr@aemltd.com') && !isHrConfirmerEmail('melement@aemltd.com') && !isHrConfirmerEmail(''))
+  const env = process.env as Record<string, string | undefined>
+  const savedList = env.TEST_HR_CONFIRMER_EMAILS
+  env.TEST_HR_CONFIRMER_EMAILS = `${TEST_CONFIRMERS.join(',')},someone@aemltd.com`
+  check('hr confirm: the test list accepts @example.com addresses only', isHrConfirmerEmail(TEST_CONFIRMERS[0]) && !isHrConfirmerEmail('someone@aemltd.com'))
+  const savedNodeEnv = env.NODE_ENV
+  env.NODE_ENV = 'production'
+  check('hr confirm: the test list is ignored in production', !isHrConfirmerEmail(TEST_CONFIRMERS[0]))
+  env.NODE_ENV = savedNodeEnv
+  env.TEST_HR_CONFIRMER_EMAILS = TEST_CONFIRMERS.join(',')
+  const stakeRoute = readFileSync('app/api/stakeholder/tasks/route.ts', 'utf8')
+  check('stakeholder portal: HR-confirmed items are never listed', /\.not\('task_key', 'in', `\(\$\{HR_CONFIRM_ITEMS\.join\(','\)\}\)`\)/.test(stakeRoute))
+  check('both routes use the one confirm function',
+    /confirmEquipmentTask\(/.test(readFileSync('app/api/stakeholder/tasks/[taskId]/route.ts', 'utf8'))
+    && /confirmEquipmentTask\(/.test(readFileSync('app/api/hr/hires/[id]/equipment/confirm/route.ts', 'utf8')))
+
+  try {
+    const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+    try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+      console.log('INFO  the app is not running: HR confirmation route checks skipped (start it and run again)')
+      return
+    }
+
+    // Leftovers from an interrupted run
+    for (const email of TEST_CONFIRMERS) {
+      const { data: old } = await admin.from('profiles').select('id').eq('aem_email', email)
+      for (const o of old ?? []) await admin.auth.admin.deleteUser(o.id)
+    }
+
+    const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+    async function account(roles: string[], email: string, fullName: string) {
+      const password = randomBytes(24).toString('base64url')
+      const { data: u, error } = await admin.auth.admin.createUser({
+        email, password, email_confirm: true, app_metadata: { role: roles[0], roles }, user_metadata: { full_name: fullName },
+      })
+      if (error || !u.user) throw new Error('could not create a test account')
+      tempUserIds.push(u.user.id)
+      await admin.from('profiles').update({ role: roles[0] as 'hr', roles: roles as ('hr')[], full_name: fullName }).eq('id', u.user.id)
+      const anon = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+      const { data: signedIn } = await anon.auth.signInWithPassword({ email, password })
+      if (!signedIn.session) throw new Error('could not sign in a test account')
+      const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+      const chunks = value.match(/.{1,3180}/g) ?? []
+      const cookie = [
+        ...(chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)),
+        `${OTP_SESSION_COOKIE}=${await signOtpSession(u.user.id)}`,
+      ].join('; ')
+      return { id: u.user.id, cookie, name: fullName }
+    }
+
+    const NAME = `Selftest Phasefour ${runId}`
+    const { data: h } = await admin.auth.admin.createUser({
+      email: `selftest-p4-${runId}@example.com`, password: randomBytes(32).toString('base64url'), email_confirm: true,
+      app_metadata: { role: 'newhire', roles: ['newhire'] }, user_metadata: { full_name: NAME },
+    })
+    if (!h.user) throw new Error('could not create the phase 4 hire')
+    tempUserIds.push(h.user.id)
+    const hireId = h.user.id
+    await admin.from('profiles').update({ role: 'newhire', roles: ['newhire'], full_name: NAME }).eq('id', hireId)
+
+    // Confirmer A also holds the stakeholder role, to prove the stakeholder portal never shows the items
+    const confA = await account(['hr', 'stakeholder'], TEST_CONFIRMERS[0], `Selftest Confirmer A ${runId}`)
+    const confB = await account(['hr'], TEST_CONFIRMERS[1], `Selftest Confirmer B ${runId}`)
+    const otherHr = await account(['hr'], `selftest-p4-hr-${runId}@example.com`, `Selftest Otherhr ${runId}`)
+    const stake = await account(['stakeholder'], `selftest-p4-st-${runId}@example.com`, `Selftest Stakeholder ${runId}`)
+    const call = (path: string, method: string, body: unknown, cookie?: string) => fetch(`${base}${path}`, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const tasksAs = async (cookie: string) => (await call(`/api/hr/hires/${hireId}/stakeholder-tasks`, 'GET', undefined, cookie)).json()
+
+    const probe = await tasksAs(confA.cookie)
+    if (probe.can_confirm !== true) {
+      console.log(`INFO  the dev server does not have TEST_HR_CONFIRMER_EMAILS=${TEST_CONFIRMERS.join(',')}: HR confirmation route checks skipped (restart it with that variable)`)
+      return
+    }
+
+    // HR (any HR user) saves Phone and Safety Training: one task per item, one notice to the confirmers
+    const notify = () => call(`/api/hr/hires/${hireId}/equipment/notify`, 'POST', { newlyCheckedItems: ['phone', 'training'] }, otherHr.cookie)
+    const n1 = await (await notify()).json()
+    const n2 = await (await notify()).json()
+    const { data: rows } = await admin.from('stakeholder_tasks').select('id, task_key, status, assigned_to').eq('newhire_id', hireId)
+    check('hr tasks: one task per item, saving again adds none', n1.tasksCreated === 2 && n2.tasksCreated === 0
+      && (rows ?? []).length === 2 && ['phone', 'training'].every(k => (rows ?? []).filter(r => r.task_key === k).length === 1))
+    const phone = rows!.find(r => r.task_key === 'phone')!
+    const training = rows!.find(r => r.task_key === 'training')!
+    const notices = await outboxFor(hireId, 'hr_equipment_tasks_created')
+    check('hr tasks: one notice, to the named HR confirmers', notices.length === 1 && notices[0].audience.join() === 'hr_confirmers')
+    const [tm] = await capture(notices.map(r => r.id))
+    check('hr tasks: the notice goes to both confirmers, not to other HR users',
+      !!tm && TEST_CONFIRMERS.every(e => tm.recipients.includes(e)) && !tm.recipients.includes(`selftest-p4-hr-${runId}@example.com`))
+    check('hr tasks: the email links to the hire\'s HR Equipment tab, not the stakeholder portal',
+      !!tm && tm.text.includes(`/hr/newhire/${hireId}?tab=equipment`) && !tm.text.includes('/stakeholder/'))
+
+    // Who may confirm
+    const confirm = (taskId: string, cookie?: string, note?: string) => call(`/api/hr/hires/${hireId}/equipment/confirm`, 'POST', { taskId, ...(note ? { note } : {}) }, cookie)
+    check('hr confirm: no session → 401', (await confirm(phone.id)).status === 401)
+    check('hr confirm: a stakeholder → 403', (await confirm(phone.id, stake.cookie)).status === 403)
+    check('hr confirm: another HR user (like the shared hr@) is refused (403)', (await confirm(phone.id, otherHr.cookie)).status === 403)
+    check('hr confirm: other HR users see it read-only (can_confirm false)', (await tasksAs(otherHr.cookie)).can_confirm === false)
+    check('hr confirm: still pending after the refusals', (await admin.from('stakeholder_tasks').select('status').eq('id', phone.id).single()).data?.status === 'pending')
+    check('hr confirm: unknown fields refused (strict body)', (await call(`/api/hr/hires/${hireId}/equipment/confirm`, 'POST', { taskId: phone.id, confirmedBy: otherHr.id }, confA.cookie)).status === 400)
+    check('stakeholder portal: an HR-confirmed item cannot be confirmed there', (await call(`/api/stakeholder/tasks/${phone.id}`, 'PATCH', {}, confA.cookie)).status === 403)
+
+    // Confirmer A double-clicks; then B tries the same item
+    const NOTE = `Selftest hr note ${runId}`
+    const [c1, c2] = await Promise.all([confirm(phone.id, confA.cookie, NOTE), confirm(phone.id, confA.cookie, NOTE)])
+    check('hr confirm: a double click confirms once (one 200, one 409)', [c1.status, c2.status].sort().join() === '200,409')
+    check('hr confirm: the other confirmer finds it already confirmed (409)', (await confirm(phone.id, confB.cookie)).status === 409)
+    const bView = (await tasksAs(confB.cookie)).tasks as { id: string; status: string; confirmed_by_name: string | null; hr_confirm: boolean }[]
+    check('hr confirm: the other confirmer no longer sees it pending, and sees who confirmed',
+      bView.find(t => t.id === phone.id)?.status === 'confirmed' && bView.find(t => t.id === phone.id)?.hr_confirm === true)
+    const { data: col } = await admin.from('stakeholder_tasks').select('confirmed_by').eq('id', phone.id).maybeSingle()
+    if (col === null) console.log('INFO  stakeholder_tasks.confirmed_by is missing: run the Phase 4 SQL, then "who confirmed" is stored')
+    else check('hr confirm: confirmed_by records the person', (col as { confirmed_by: string | null }).confirmed_by === confA.id
+      && bView.find(t => t.id === phone.id)?.confirmed_by_name === confA.name)
+    check('hr confirm: either person can confirm (B confirms Safety Training)', (await confirm(training.id, confB.cookie)).status === 200)
+
+    // Audit: the real person and the time, once each, never the note
+    const { data: audits } = await admin.from('audit_log').select('message, performed_by, created_at').eq('user_id', hireId)
+    const phoneAudits = (audits ?? []).filter(a => a.message === `<strong>${confA.name} (HR)</strong> confirmed Mobile Phone`)
+    check('hr confirm: one audit entry naming who (and when)', phoneAudits.length === 1 && phoneAudits[0].performed_by === confA.id && !!phoneAudits[0].created_at)
+    check('hr confirm: B\'s confirmation names B', (audits ?? []).some(a => a.message === `<strong>${confB.name} (HR)</strong> confirmed Safety Training` && a.performed_by === confB.id))
+    check('hr confirm: the note is never in the audit', !(audits ?? []).some(a => a.message.includes('Selftest hr note')))
+
+    // The Phase 2 email to HR, naming the confirmer
+    const eq = await outboxFor(hireId, 'equipment_confirmed')
+    check('hr confirm: one "item confirmed" email per item', eq.length === 2)
+    const { data: phoneRow } = await admin.from('stakeholder_tasks').select('confirmed_at').eq('id', phone.id).single()
+    const day = formatCalendarDate(torontoDate(phoneRow!.confirmed_at!), 'long')
+    const mails = await capture(eq.map(r => r.id))
+    check('hr confirm: "[Hire]: [item] confirmed by [person] on [date]" with the HR person\'s name',
+      mails.some(m => m.subject === `${NAME}: Mobile Phone confirmed by ${confA.name} on ${day}`))
+    check('hr confirm: the note never appears in the email', mails.every(m => !m.html.includes('Selftest hr note') && !m.text.includes('Selftest hr note')))
+
+    // No leftover in the stakeholder portal (A also holds the stakeholder role)
+    const portal = await (await call('/api/stakeholder/tasks', 'GET', undefined, confA.cookie)).json()
+    check('stakeholder portal: no HR-confirmed task shows there', !JSON.stringify(portal).includes(phone.id) && !JSON.stringify(portal).includes(training.id))
+
+    // Reminders: no personal stakeholder reminder for these (they stay in HR's digest)
+    const snap = await loadSnapshot(admin, { hireIds: [hireId] })
+    check('reminders: HR-confirmed tasks are marked, so they never get a stakeholder reminder',
+      snap.tasks.filter(t => t.hireId === hireId).every(t => t.hrConfirm === true))
+  } finally {
+    if (savedList === undefined) delete env.TEST_HR_CONFIRMER_EMAILS; else env.TEST_HR_CONFIRMER_EMAILS = savedList
+  }
 }
 
 // Outbox cleanup and HR's "Clear dead notifications". Every delete here is limited to this run's

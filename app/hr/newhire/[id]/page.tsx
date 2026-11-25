@@ -19,12 +19,14 @@ import OverviewPanel from '@/components/hr/hire/OverviewPanel'
 import AuditLogCard from '@/components/hr/hire/AuditLogCard'
 import VehicleRequestRow from '@/components/hr/hire/VehicleRequestRow'
 import PasswordLinkCard from '@/components/hr/hire/PasswordLinkCard'
+import HrConfirmCard from '@/components/hr/hire/HrConfirmCard'
 import { VEHICLE_STEP_LABELS, VEHICLE_TASK_KEYS, type LicenseStatus, type VehicleStep } from '@/lib/vehicle'
 import RevealModal, { type RevealedBanking, type RevealedPersonal, type RevealResult } from '@/components/hr/hire/RevealModal'
 import { PHONE_CHOICE_LABELS, WORK_PHONE_PLATFORM_LABELS, formatDob } from '@/lib/personal-info'
 import { REVEAL_VISIBLE_SECONDS, type RevealGroup } from '@/lib/reveal'
 import { formatPlanDate } from '@/components/ui/PlanBadges'
 import { formatCalendarDate } from '@/lib/calendar-date'
+import { documentDisplayLabel } from '@/lib/required-documents'
 import { EQUIPMENT_LIST, ALL_EQUIPMENT_ITEMS } from '@/lib/equipment-items'
 import { TOTAL_ITEMS } from '@/lib/hire-status'
 import {
@@ -47,7 +49,7 @@ type LocalAudit     = Pick<AuditEntry, 'id' | 'action_type' | 'message' | 'creat
 
 const DOC_SECTION_MAP: { title: string; types: string[] }[] = [
   { title: 'Tax Forms',               types: ['td1_federal', 'td1_provincial'] },
-  { title: 'Identity & Insurance',    types: ['drivers_license', 'alternative_id', 'proof_of_insurance'] },
+  { title: 'Identity & Insurance',    types: ['drivers_license', 'drivers_license_back', 'alternative_id', 'proof_of_insurance'] },
   { title: 'Background Check',        types: ['cpic_background_check'] },
   { title: 'Trade Licenses',          types: ['trade_license'] },
   { title: 'Safety Certifications',   types: ['safety_certification'] },
@@ -124,7 +126,9 @@ export default function HRNewHirePage() {
   const [hireDocuments, setHireDocuments]     = useState<NewhireDocument[] | null>(null)
   const [rejectDocModal, setRejectDocModal]   = useState<RejectDocModal>(null)
   const [rejectDocReason, setRejectDocReason] = useState('')
-  const [stakeholderTasks, setStakeholderTasks] = useState<(StakeholderTask & { stakeholder_name: string | null; has_note: boolean })[] | null>(null)
+  const [stakeholderTasks, setStakeholderTasks] = useState<(StakeholderTask & { stakeholder_name: string | null; has_note: boolean; hr_confirm?: boolean; confirmed_by_name?: string | null })[] | null>(null)
+  // The signed-in HR user is a named HR confirmer (Kavi or Charmaine): the server decides
+  const [canConfirmHr, setCanConfirmHr]         = useState(false)
   // Company vehicle request step (Rob → Heather → Marley); null when the hire has no request
   const [vehicleStep, setVehicleStep]           = useState<VehicleStep | null>(null)
   // The hire's Driver's License as the vehicle request sees it (for the step pill's reason)
@@ -263,7 +267,7 @@ export default function HRNewHirePage() {
     if (!hireId || !equipmentOpened) return
     fetch(`/api/hr/hires/${hireId}/stakeholder-tasks`)
       .then(r => r.ok ? r.json() : { tasks: [] })
-      .then(data => { setStakeholderTasks(data.tasks ?? []); setVehicleStep(data.vehicle?.step ?? null); setVehicleLicense(data.vehicle?.license ?? null) })
+      .then(data => { setStakeholderTasks(data.tasks ?? []); setVehicleStep(data.vehicle?.step ?? null); setVehicleLicense(data.vehicle?.license ?? null); setCanConfirmHr(data.can_confirm === true) })
       .catch(() => setStakeholderTasks([]))
   }, [hireId, equipmentOpened])
 
@@ -515,9 +519,20 @@ export default function HRNewHirePage() {
   }
 
   // With a vehicle request, its tasks are shown as one vehicle row (VehicleRequestRow), not as groups
+  // HR-confirmed items have their own card (HR confirmations) above the stakeholder confirmations
   const groupedTasks = groupStakeholderTasks(
-    (stakeholderTasks ?? []).filter(t => !(vehicleStep && VEHICLE_TASK_KEYS.includes(t.task_key))),
+    (stakeholderTasks ?? []).filter(t => !t.hr_confirm && !(vehicleStep && VEHICLE_TASK_KEYS.includes(t.task_key))),
   )
+  const hrConfirmTasks = (stakeholderTasks ?? []).filter(t => t.hr_confirm)
+
+  // After an HR confirmation: reload the tasks (the other confirmer may have confirmed too)
+  function afterHrConfirm(message: string) {
+    showToast(message)
+    fetch(`/api/hr/hires/${hireId}/stakeholder-tasks`)
+      .then(r => r.ok ? r.json() : null)
+      .then(data => { if (data) { setStakeholderTasks(data.tasks ?? []); setCanConfirmHr(data.can_confirm === true) } })
+      .catch(() => {})
+  }
 
   // Progress bar: for items with stakeholder tasks, "done" = all tasks confirmed.
   // For HR-only items (no tasks), "done" = HR's checkbox. Company Vehicle with a request: done only
@@ -1158,7 +1173,7 @@ export default function HRNewHirePage() {
                             return (
                               <div key={doc.id} className="hh-doc">
                                 <div className="hh-doc-text">
-                                  <div className="hh-doc-name">{doc.document_label}</div>
+                                  <div className="hh-doc-name">{documentDisplayLabel(doc.document_type, doc.document_label)}</div>
                                   <div className="hh-doc-meta">
                                     {doc.file_name}
                                     {doc.file_size ? ` · ${formatBytes(doc.file_size)}` : ''}
@@ -1308,6 +1323,9 @@ export default function HRNewHirePage() {
                   </div>
                 </div>
               </div>
+
+              {/* HR confirmations: items the named HR confirmers confirm themselves (Kavi, Charmaine) */}
+              <HrConfirmCard hireId={hireId} hireName={hire.name} tasks={hrConfirmTasks} canConfirm={canConfirmHr} onConfirmed={afterHrConfirm} />
 
               {/* Stakeholder confirmations and completion notes */}
               <section className="hh-card" aria-labelledby="hh-stake-title">

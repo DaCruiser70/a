@@ -26,7 +26,7 @@ const FORM_DETAILS: Record<OnboardingItem, { desc: string; time: string; tags: s
     time: '1 min', tags: ['required', 'sensitive'], href: '/newhire/forms/sin',
   },
   documents: {
-    desc: 'Your TD1 Federal and TD1 Provincial tax forms, and one ID: a Driver’s License or an Alternative ID.',
+    desc: 'Your TD1 Federal and TD1 Provincial tax forms, and one ID: a Driver’s License (front and back) or an Alternative ID.',
     time: '10 min', tags: ['required'], href: '/newhire/forms/documents',
   },
   policy: {
@@ -63,6 +63,8 @@ export default function FormsPage() {
   const [submission, setSubmission]     = useState<{ sent: number; total: number; complete: boolean } | null>(null)
   // The optional "Getting to know you" questionnaire: never counted, never part of completion
   const [gtky, setGtky]                 = useState<GtkyState>('not_started')
+  // Documents still to upload or fix, by label (e.g. "Driver’s License: back", "Work permit …")
+  const [docsNeeded, setDocsNeeded]     = useState<string[]>([])
 
   useEffect(() => {
     fetch('/api/newhire/status', { cache: 'no-store' })
@@ -71,6 +73,7 @@ export default function FormsPage() {
         setFormStatuses({ ...statusData.formStatuses, documents: statusData.documentsStatus })
         setUserName(statusData.name)
         setSubmission(statusData.submission)
+        if (Array.isArray(statusData.documentsNeeded)) setDocsNeeded(statusData.documentsNeeded.filter((x: unknown): x is string => typeof x === 'string'))
         if (statusData.clearance) setClearance(statusData.clearance)
         if (statusData.gettingToKnowYou?.state) setGtky(statusData.gettingToKnowYou.state)
       })
@@ -242,6 +245,9 @@ export default function FormsPage() {
                 <div className="form-card-content">
                   <div className="form-card-title">{form.title}</div>
                   <div className="form-card-desc">{form.desc}</div>
+                  {form.id === 'documents' && docsNeeded.length > 0 && (
+                    <div className="form-card-needed">Still needed: {docsNeeded.join(', ')}</div>
+                  )}
                   <div className="form-card-meta">
                     <div className="form-card-time">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">

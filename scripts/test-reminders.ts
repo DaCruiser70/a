@@ -108,7 +108,8 @@ function pureTests() {
   check('hire not finished: stops once everything is sent', simulate(finished, '2027-01-04', '2027-02-26', has('hire')).dates.length === 0)
   check('hire not finished: an approved hire or one in the payroll queue gets nothing', isHireDone({ status: 'approved', enteredPayroll: null }) && isHireDone({ status: 'needs-review', enteredPayroll: '2027-01-05T00:00:00Z' }) && !isHireDone({ status: 'flagged', enteredPayroll: null }))
   // "N of 5": what the hire has completed and sent, never what HR has approved
-  const allDocs = requiredDocumentSlots({}).map(s => ({ document_type: s.types[0], form_status: 'review' }))
+  // Every type of each slot's first option (the ID slot: Driver's License front and back)
+  const allDocs = requiredDocumentSlots({}).flatMap(s => s.options[0].map(t => ({ document_type: t, form_status: 'review' })))
   const waiting4 = computeHireStatus(['review', 'review', 'review', 'review'], [], {})
   check('N of 5: four forms sent and waiting on HR read 4 of 5, not 0', sentItemCount(['review', 'review', 'review', 'review'], computeDocumentsItem([], {})) === 4 && waiting4.approvedCount === 0)
   check('N of 5: all four forms and every document sent read 5 of 5', sentItemCount(['review', 'approved', 'flagged', 'review'], computeDocumentsItem(allDocs, {})) === 5)

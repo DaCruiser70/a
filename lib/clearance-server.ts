@@ -4,6 +4,7 @@ import { encrypt, decrypt, isEncrypted } from '@/lib/encrypt'
 import { esc } from '@/lib/safe-html'
 import { loadProjectBlock } from '@/lib/pm-server'
 import { verifyStoredUpload } from '@/lib/uploads-server'
+import { ALTERNATIVE_ID_TYPE, DRIVERS_LICENSE_SIDES } from '@/lib/required-documents'
 import {
   getClearanceRequirements, packageLocked,
   CLEARANCE_ID_DOC_TYPES, type ClearanceKind, type ClearanceRequirements,
@@ -109,9 +110,10 @@ export function decryptClearanceField(row: Pick<ClearanceInfo, EncryptedField> |
 
 // ── ID on file (existing documents, real document_type values) ──────────────
 
-const ID_LABELS: Record<string, string> = { drivers_license: "Driver's License", alternative_id: 'Alternative ID' }
 const STATUS_RANK: Record<string, number> = { approved: 3, review: 2, pending: 1 }
 
+// A complete ID on file (not rejected): an Alternative ID, or a Driver's License with BOTH sides.
+// The front alone is not enough. Its status is the weaker of the two sides.
 export async function clearanceIdOnFile(admin: Admin, hireId: string): Promise<{ status: DocStatus; label: string } | null> {
   const { data } = await admin
     .from('newhire_documents')
@@ -119,9 +121,15 @@ export async function clearanceIdOnFile(admin: Admin, hireId: string): Promise<{
     .eq('user_id', hireId)
     .in('document_type', [...CLEARANCE_ID_DOC_TYPES])
   const usable = (data ?? []).filter(d => d.form_status !== 'rejected')
-  if (usable.length === 0) return null
-  const best = usable.sort((a, b) => (STATUS_RANK[b.form_status] ?? 0) - (STATUS_RANK[a.form_status] ?? 0))[0]
-  return { status: best.form_status, label: ID_LABELS[best.document_type] ?? 'ID' }
+  const best = (type: string): DocStatus | null => usable.filter(d => d.document_type === type)
+    .sort((a, b) => (STATUS_RANK[b.form_status] ?? 0) - (STATUS_RANK[a.form_status] ?? 0))[0]?.form_status ?? null
+  const rank = (s: DocStatus | null) => (s ? STATUS_RANK[s] ?? 0 : 0)
+  const candidates: { status: DocStatus; label: string }[] = []
+  const alt = best(ALTERNATIVE_ID_TYPE)
+  if (alt) candidates.push({ status: alt, label: 'Alternative ID' })
+  const [front, back] = DRIVERS_LICENSE_SIDES.map(best)
+  if (front && back) candidates.push({ status: rank(front) <= rank(back) ? front : back, label: 'Driver’s License (front and back)' })
+  return candidates.sort((a, b) => rank(b.status) - rank(a.status))[0] ?? null
 }
 
 // ── 60-second signed URLs ────────────────────────────────────────────────────

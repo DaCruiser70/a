@@ -40,15 +40,17 @@ export default function VehicleTaskModal({ hireId, hireName, onClose, onDone }: 
   const [saving, setSaving]   = useState(false)
   const [error, setError]     = useState('')
   const errorRef = useRef<HTMLDivElement>(null)
-  const [opening, setOpening] = useState<'view' | 'download' | null>(null)
+  // Which button is working: e.g. 'front:view', 'back:download'
+  const [opening, setOpening] = useState<string | null>(null)
   const [licenseError, setLicenseError] = useState('')
 
-  // A 60-second link from the server, which checks again that it is Marley's turn
-  async function openLicense(kind: 'view' | 'download') {
-    setOpening(kind)
+  // A 60-second link from the server, which checks again that it is Marley's turn. One side at a time.
+  async function openLicense(side: 'front' | 'back', kind: 'view' | 'download') {
+    setOpening(`${side}:${kind}`)
     setLicenseError('')
     try {
-      const res = await fetch(`/api/stakeholder/vehicle/${hireId}/license${kind === 'download' ? '?download=1' : ''}`, { cache: 'no-store' })
+      const q = new URLSearchParams({ side, ...(kind === 'download' ? { download: '1' } : {}) })
+      const res = await fetch(`/api/stakeholder/vehicle/${hireId}/license?${q}`, { cache: 'no-store' })
       const out = await res.json().catch(() => ({})) as { url?: string; error?: string }
       if (!res.ok || !out.url) { setLicenseError(out.error === 'Not found' || !out.error ? 'The Driver’s License is not available right now.' : out.error); return }
       if (kind === 'view') window.open(out.url, '_blank', 'noopener')
@@ -202,14 +204,17 @@ export default function VehicleTaskModal({ hireId, hireName, onClose, onDone }: 
                   <p className="vh-byline">
                     Approved by HR{data.license.expiry_date ? ` · Expires ${new Date(`${data.license.expiry_date}T12:00:00`).toLocaleDateString('en-CA', { dateStyle: 'medium' })}` : ' · No expiry date on file'}
                   </p>
-                  <div className="vh-license-actions">
-                    <button type="button" className="hh-btn secondary small" disabled={!!opening || saving} onClick={() => openLicense('view')}>
-                      {opening === 'view' ? 'Opening…' : 'View'}
-                    </button>
-                    <button type="button" className="hh-btn secondary small" disabled={!!opening || saving} onClick={() => openLicense('download')}>
-                      {opening === 'download' ? 'Preparing…' : 'Download'}
-                    </button>
-                  </div>
+                  {(['front', 'back'] as const).map(side => (
+                    <div key={side} className="vh-license-actions" role="group" aria-label={`Driver’s License: ${side}`}>
+                      <span className="vh-license-side">{side === 'front' ? 'Front' : 'Back'}</span>
+                      <button type="button" className="hh-btn secondary small" disabled={!!opening || saving} onClick={() => openLicense(side, 'view')}>
+                        {opening === `${side}:view` ? 'Opening…' : <>View<span className="hh-sr-only"> the {side}</span></>}
+                      </button>
+                      <button type="button" className="hh-btn secondary small" disabled={!!opening || saving} onClick={() => openLicense(side, 'download')}>
+                        {opening === `${side}:download` ? 'Preparing…' : <>Download<span className="hh-sr-only"> the {side}</span></>}
+                      </button>
+                    </div>
+                  ))}
                 </>
               ) : (
                 <p className="vh-byline">The Driver’s License is not approved. Please contact HR.</p>

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
 import { REGIONS } from '@/lib/regions'
 import {
-  TEMPLATE_DEFS, FLAG_SECTIONS, type NotificationTemplate,
+  TEMPLATE_DEFS, FLAG_SECTIONS, RESUBMIT_SECTIONS, type NotificationTemplate,
 } from '@/lib/notification-templates'
 import { DailyReminderPayloadSchema, TARGET_AUDIENCE, type DailyReminderPayload } from '@/lib/reminder-payload'
 
@@ -43,6 +43,12 @@ export const PAYLOAD_SCHEMAS = {
   daily_reminder:             DailyReminderPayloadSchema,
   recognition_new_hire:       Empty,
   recognition_questionnaire_submitted: Empty,
+  clearance_changes_needed:   Empty,
+  clearance_rejected:         Empty,
+  form_resubmitted:           z.strictObject({ section: z.enum(RESUBMIT_SECTIONS) }),
+  // Ids only: the item, the person and the date are looked up when the email is sent
+  equipment_confirmed:        z.strictObject({ taskId: z.uuid(), confirmedBy: z.uuid() }),
+  hr_equipment_tasks_created: z.strictObject({ taskKeys: z.array(z.string().regex(/^[a-z0-9_]{1,40}$/)).min(1).max(20) }),
 } satisfies Record<NotificationTemplate, z.ZodType>
 
 export type NotificationPayload<T extends NotificationTemplate> = z.infer<typeof PAYLOAD_SCHEMAS[T]>

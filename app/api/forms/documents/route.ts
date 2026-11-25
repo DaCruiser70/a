@@ -3,9 +3,10 @@ import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
-import { recomputeProfileStatus, hasCompanyVehicle } from '@/lib/hire-status'
+import { recomputeProfileStatus, hasCompanyVehicle, workPermitHires } from '@/lib/hire-status'
+import { documentDisplayLabel } from '@/lib/required-documents'
 import { syncClearancePackage } from '@/lib/clearance-package'
-import { afterHireFormSaved } from '@/lib/submission-server'
+import { afterHireFormSaved, afterResubmit } from '@/lib/submission-server'
 import { FIELD_LIMITS, displayFileName } from '@/lib/field-limits'
 import { zText, zIsoDate, firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST } from '@/lib/field-validation'
 import { DOCUMENTS_BUCKET as BUCKET, DOCUMENT_TYPES, MULTI_DOCUMENT_TYPES as MULTI_TYPES } from '@/lib/uploads'
@@ -42,11 +43,13 @@ export async function GET() {
     admin.from('profiles').select('office_location').eq('id', user.id).maybeSingle(),
   ])
 
-  // company_vehicle: the Driver's License is then the required ID (lib/required-documents.ts);
-  // office_location: the hire's own office, for the provincial TD1 hint
+  // company_vehicle: the Driver's License (both sides) is then the required ID; needs_work_permit:
+  // the SIN starts with 9, so a work permit is required (lib/required-documents.ts). The flag only,
+  // never the SIN. office_location: the hire's own office, for the provincial TD1 hint
   return NextResponse.json({
     documents: documents ?? [],
     company_vehicle: hasCompanyVehicle(equipment?.items),
+    needs_work_permit: (await workPermitHires(admin, [user.id])).has(user.id),
     office_location: profile?.office_location ?? null,
   })
 }
@@ -71,7 +74,10 @@ export async function POST(request: Request) {
     const { field, message } = firstIssue(parsed.error)
     return NextResponse.json({ error: message, field }, { status: 400 })
   }
-  const { document_type, document_label, file_path, upload_ticket, expiry_date } = parsed.data
+  const { document_type, file_path, upload_ticket, expiry_date } = parsed.data
+  // Known types get their fixed label ("Driver’s License: front", "Work Permit"); trade licences and
+  // certifications keep the name the hire picked
+  const document_label = documentDisplayLabel(document_type, parsed.data.document_label)
   const file_name = displayFileName(parsed.data.file_name, `${document_type}.pdf`)
 
   // Issued by this server to this hire for this document type (path shape, owner, expiry, signature)
@@ -92,6 +98,7 @@ export async function POST(request: Request) {
   }
   const size = stored.size
 
+  let resubmitVersion: string | null = null
   if (MULTI_TYPES.includes(document_type)) {
     const { error } = await admin.from('newhire_documents').insert({
       user_id:       user.id,
@@ -116,10 +123,13 @@ export async function POST(request: Request) {
     // One row per slot: an upload replaces the earlier file (unless HR already approved it)
     const { data: existing } = await admin
       .from('newhire_documents')
-      .select('id, form_status, file_path')
+      .select('id, form_status, file_path, uploaded_at')
       .eq('user_id', user.id)
       .eq('document_type', document_type)
       .maybeSingle()
+    // A sent-back document being replaced: the same version as its flag notice (id and upload time)
+    // (HR's and payroll's document review store a send-back as 'rejected')
+    resubmitVersion = existing?.form_status === 'rejected' ? `${existing.id}:${existing.uploaded_at}` : null
 
     if (existing?.form_status === 'approved') {
       await admin.storage.from(BUCKET).remove([file_path])
@@ -135,6 +145,9 @@ export async function POST(request: Request) {
           expiry_date: expiry_date ?? null,
           form_status: 'review',
           flag_reason: null,
+          // A new file is a new upload: its time keys the next send-back and resubmission notices
+          // (without this, a second send-back of the same slot was dropped as a duplicate)
+          uploaded_at: new Date().toISOString(),
           updated_at:  new Date().toISOString(),
         }).eq('id', existing.id)
       : await admin.from('newhire_documents').insert({
@@ -162,6 +175,8 @@ export async function POST(request: Request) {
       if (removeError) console.error('[documents] failed to remove a replaced file')
     }
   }
+
+  await afterResubmit(admin, user.id, 'documents', resubmitVersion)
 
   // Documents are one of the 5 onboarding items: refresh the stored status (and payroll queueing)
   await recomputeProfileStatus(admin, user.id)

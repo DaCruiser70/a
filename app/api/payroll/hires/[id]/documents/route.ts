@@ -5,6 +5,7 @@ import { DocumentReviewBody, isUuid } from '@/lib/review-schemas'
 import { firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST } from '@/lib/field-validation'
 import { recomputeProfileStatus } from '@/lib/hire-status'
 import { esc } from '@/lib/safe-html'
+import { documentDisplayLabel } from '@/lib/required-documents'
 import { queueNotification, queueHireApproved } from '@/lib/notify'
 
 const ALLOWED_DOC_TYPES = new Set(['td1_federal', 'td1_provincial', 'direct_deposit'])
@@ -59,7 +60,7 @@ export async function PATCH(
   await admin.from('audit_log').insert({
     user_id:      id,
     action_type:  actionType,
-    message:      `<strong>Payroll</strong> marked ${esc(doc.document_label)} as <strong>${action === 'approve' ? 'approved' : 'rejected'}</strong>${reasonNote}`,
+    message:      `<strong>Payroll</strong> marked ${esc(documentDisplayLabel(doc.document_type, doc.document_label))} as <strong>${action === 'approve' ? 'approved' : 'rejected'}</strong>${reasonNote}`,
     performed_by: user.id,
   })
 

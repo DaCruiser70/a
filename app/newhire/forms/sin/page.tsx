@@ -7,6 +7,7 @@ import '../../../../styles/pages/form-pages.css'
 import { FORMS_HOME, COMPLETE_PAGE } from '@/lib/routes'
 import { stepLabel } from '@/lib/form-order'
 import { INPUT_HINTS } from '@/lib/field-limits'
+import WorkPermitUpload from '@/components/newhire/WorkPermitUpload'
 
 function getInitials(name: string) {
   return name.split(' ').filter(Boolean).map(n => n[0]).join('').toUpperCase().slice(0, 2)
@@ -49,6 +50,8 @@ export default function SINForm() {
   const [saving, setSaving]           = useState(false)
   const [saveError, setSaveError]     = useState('')
   const [userName, setUserName]       = useState('')
+  // The stored flag (a SIN starting with 9 was saved before); the server never sends anything else
+  const [storedNeedsPermit, setStoredNeedsPermit] = useState(false)
 
   useEffect(() => {
     // The name through the server (GET /api/me), never from the database in the browser
@@ -74,6 +77,7 @@ export default function SINForm() {
           setSinConfirm(formatted)
           setFormStatus(data.existing.formStatus ?? '')
           setFlagReason(data.existing.flagReason ?? null)
+          setStoredNeedsPermit(data.existing.needsWorkPermit === true)
         }
         if (sourcesData?.sources?.sin) setFlagSource(sourcesData.sources.sin)
       })
@@ -84,6 +88,10 @@ export default function SINForm() {
   function handleConfirm(e: React.ChangeEvent<HTMLInputElement>) { setSinConfirm(formatSIN(e.target.value)) }
 
   const sinMatch = sin.length === 11 && sinConfirm.length === 11 && sin === sinConfirm
+  // A SIN starting with 9 belongs to a temporary resident: a work permit is required. Shown as soon as
+  // the first digit is typed; the server decides and stores the flag itself when the SIN is saved.
+  const typedDigits = sin.replace(/\D/g, '')
+  const showWorkPermit = typedDigits.length > 0 ? typedDigits.startsWith('9') : storedNeedsPermit
 
   async function handleSubmit(e: React.SyntheticEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -239,6 +247,15 @@ export default function SINForm() {
                 </span>
               )}
             </div>
+
+            {showWorkPermit && (
+              <>
+                <div className="doc-card-notice" role="note">
+                  Your SIN starts with 9, so we also need a copy of your work permit. Upload it here or on the Documents page; your documents are not complete until it is uploaded.
+                </div>
+                <WorkPermitUpload />
+              </>
+            )}
 
           </div>
 

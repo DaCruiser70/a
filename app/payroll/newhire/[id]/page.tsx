@@ -7,6 +7,7 @@ import { FIELD_LIMITS } from '@/lib/field-limits'
 import CharCount from '@/components/ui/CharCount'
 import { timeAgo } from '@/lib/time-ago'
 import { formatCalendarDate } from '@/lib/calendar-date'
+import { documentDisplayLabel } from '@/lib/required-documents'
 
 const TEAL = '#0F4C4A'
 const TEAL_LIGHT = 'rgba(15,76,74,0.08)'
@@ -653,7 +654,7 @@ export default function PayrollNewHireDetail({ params }: { params: Promise<{ id:
                     padding: '12px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
                   }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: '13px', fontWeight: 600, color: '#1A1916', marginBottom: '2px' }}>{doc.document_label}</div>
+                      <div style={{ fontSize: '13px', fontWeight: 600, color: '#1A1916', marginBottom: '2px' }}>{documentDisplayLabel(doc.document_type, doc.document_label)}</div>
                       <div style={{ fontSize: '12px', color: '#888780' }}>
                         {doc.file_name} · Uploaded {new Date(doc.uploaded_at).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}
                       </div>
@@ -707,7 +708,7 @@ export default function PayrollNewHireDetail({ params }: { params: Promise<{ id:
                       )}
                       {doc.form_status !== 'rejected' && (
                         <button
-                          onClick={() => setFlagTarget({ formId: `doc-${doc.id}`, label: doc.document_label })}
+                          onClick={() => setFlagTarget({ formId: `doc-${doc.id}`, label: documentDisplayLabel(doc.document_type, doc.document_label) })}
                           disabled={saving === `doc-${doc.id}`}
                           style={{
                             padding: '5px 12px', borderRadius: '7px',

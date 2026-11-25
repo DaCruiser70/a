@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
-import { computeHireStatus, companyVehicleHires, type DocumentsItem } from '@/lib/hire-status'
+import { computeHireStatus, documentRequirementsFor, type DocumentsItem } from '@/lib/hire-status'
 import { todayIso } from '@/lib/manager-plan'
 import { addCalendarDays } from '@/lib/calendar-date'
 import {
@@ -119,8 +119,8 @@ export async function GET(request: Request) {
   const byUser = (rows: { user_id: string; form_status: FormStatus }[] | null) =>
     Object.fromEntries((rows ?? []).map(r => [r.user_id, r.form_status])) as Record<string, FormStatus>
   const maps = { personal: byUser(pi.data), banking: byUser(bi.data), sin: byUser(si.data), policy: byUser(po.data) }
-  // Company Vehicle makes the Driver's License the required ID (lib/required-documents.ts)
-  const vehicleHires = await companyVehicleHires(admin, ids)
+  // Company Vehicle and the work permit flag change the required documents (lib/required-documents.ts)
+  const docReqs = await documentRequirementsFor(admin, ids)
 
   // Hires who were sent a set-password link and have not used one yet. Text only: never changes a
   // status, a count or progress.
@@ -138,7 +138,7 @@ export async function GET(request: Request) {
 
   const rows: DashRow[] = (profiles ?? []).map(p => {
     const forms = Object.fromEntries(FORM_IDS.map(f => [f, maps[f][p.id] ?? 'pending'])) as Record<FormId, FormStatus>
-    const computed = computeHireStatus(FORM_IDS.map(f => forms[f]), docsByUser[p.id] ?? [], { companyVehicle: vehicleHires.has(p.id) })
+    const computed = computeHireStatus(FORM_IDS.map(f => forms[f]), docsByUser[p.id] ?? [], docReqs.get(p.id))
     return {
       id:              p.id,
       name:            p.full_name,

@@ -14,6 +14,10 @@ export const NOTIFICATION_TEMPLATES = [
   'item_flagged', 'hire_approved', 'hire_all_set', 'payroll_done', 'stakeholder_tasks_created',
   'daily_reminder',
   'recognition_new_hire', 'recognition_questionnaire_submitted',
+  // Phase 2 (Nov 23): missing notices
+  'clearance_changes_needed', 'clearance_rejected', 'form_resubmitted', 'equipment_confirmed',
+  // Phase 4: HR-confirmed equipment items assigned to the named HR confirmers
+  'hr_equipment_tasks_created',
 ] as const
 export type NotificationTemplate = typeof NOTIFICATION_TEMPLATES[number]
 
@@ -27,9 +31,10 @@ export type NotificationTemplate = typeof NOTIFICATION_TEMPLATES[number]
 //   pm_region        the active project management team members of the request's region
 //   stakeholder      the stakeholder the task was assigned to (active, stakeholder role)
 //   vehicle_*        the account for that company vehicle step (lib/stakeholder-mapping.ts)
+//   hr_confirmers    the named HR confirmers (Kavi, Charmaine), active with the hr role (lib/hr-confirmers.ts)
 export const AUDIENCES = [
   'hr', 'hire', 'payroll', 'clearance', 'manager', 'pm_region', 'stakeholder',
-  'vehicle_rob', 'vehicle_heather', 'vehicle_marley', 'recognition',
+  'vehicle_rob', 'vehicle_heather', 'vehicle_marley', 'recognition', 'hr_confirmers',
 ] as const
 export type Audience = typeof AUDIENCES[number]
 
@@ -46,6 +51,7 @@ export const AUDIENCE_LABELS: Record<Audience, string> = {
   vehicle_heather: 'Vehicle: Heather',
   vehicle_marley:  'Vehicle: Marley',
   recognition:     'Recognition',
+  hr_confirmers:   'HR confirmers',
 }
 
 // Portal pages a notification may link to. The link is built from NEXT_PUBLIC_APP_URL and one of
@@ -122,6 +128,17 @@ export const TEMPLATE_DEFS: Record<NotificationTemplate, TemplateDef> = {
   // Recognition: the hire's name (and start date when stored) only, never an answer
   recognition_new_hire:                 { label: 'New hire (recognition)',              audience: ['recognition'], link: 'recognition_home' },
   recognition_questionnaire_submitted:  { label: 'Getting to know you submitted',       audience: ['recognition'], link: 'recognition_questionnaire' },
+  // HR sent the security clearance form back: the hire is told to fix it, HR gets a record. Never
+  // the reason.
+  clearance_changes_needed:   { label: 'Security clearance form needs changes',        audience: ['hire'],            link: 'newhire_clearance' },
+  clearance_rejected:         { label: 'Security clearance form sent back',            audience: ['hr'],              link: 'hr_hire_clearance' },
+  // The hire resubmitted a form or document HR had sent back. Never the form's content.
+  form_resubmitted:           { label: 'Sent-back form resubmitted',                   audience: ['hr'],              link: 'hr_hire' },
+  // One per equipment task confirmed: the item, who confirmed it and the Toronto date
+  equipment_confirmed:        { label: 'Equipment item confirmed',                     audience: ['hr'],              link: 'hr_hire_equipment' },
+  // Both named HR confirmers (either can confirm); the link is the hire's HR Equipment tab, never the
+  // stakeholder portal
+  hr_equipment_tasks_created: { label: 'HR equipment item to confirm',                 audience: ['hr_confirmers'],   link: 'hr_hire_equipment' },
 }
 
 export const TEMPLATE_LABELS: Record<NotificationTemplate, string> = Object.fromEntries(
@@ -142,6 +159,15 @@ export const FLAG_SECTION_LABELS: Record<FlagSection, string> = {
   sin:       'SIN',
   policy:    'Policies',
   documents: 'Documents',
+}
+
+// What a hire can resubmit after HR sends it back: the five items, plus the security clearance
+// form (sent back through HR's clearance review, not the flag button)
+export const RESUBMIT_SECTIONS = [...FLAG_SECTIONS, 'clearance'] as const
+export type ResubmitSection = typeof RESUBMIT_SECTIONS[number]
+export const RESUBMIT_SECTION_LABELS: Record<ResubmitSection, string> = {
+  ...FLAG_SECTION_LABELS,
+  clearance: 'Security clearance',
 }
 
 // HR's page: what a stored error code means (codes only are ever stored)

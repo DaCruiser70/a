@@ -4,7 +4,7 @@ import { encrypt, decrypt, isEncrypted } from '@/lib/encrypt'
 import { esc } from '@/lib/safe-html'
 import { queueNotification } from '@/lib/notify'
 import { VEHICLE_STEP_EMAILS } from '@/lib/stakeholder-mapping'
-import { DRIVERS_LICENSE_TYPE } from '@/lib/required-documents'
+import { DRIVERS_LICENSE_TYPE, DRIVERS_LICENSE_BACK_TYPE } from '@/lib/required-documents'
 import {
   VEHICLE_FIELDS, VEHICLE_TASK_NAME, INSURANCE_TASK_NAME, insuranceWaitingReason,
   type LicenseStatus, type VehicleActorStep, type VehicleDetails, type VehicleStep,
@@ -91,22 +91,27 @@ export async function startVehicleRequest(admin: Admin, hireId: string, hrUserId
   return 'started'
 }
 
-// The hire's Driver's License (one row per hire): its review state and expiry date. No file name
-// or path ever leaves here.
+// The hire's Driver's License, both sides together (one row per side): approved only when the front
+// AND the back are approved; rejected when either side was sent back; missing while either side is
+// not uploaded; otherwise waiting on HR. The expiry date is the front's. No file name or path ever
+// leaves here.
 export async function driversLicense(admin: Admin, hireId: string): Promise<{ status: LicenseStatus; expiry_date: string | null }> {
   const { data } = await admin
     .from('newhire_documents')
-    .select('form_status, expiry_date')
+    .select('document_type, form_status, expiry_date, updated_at')
     .eq('user_id', hireId)
-    .eq('document_type', DRIVERS_LICENSE_TYPE)
+    .in('document_type', [DRIVERS_LICENSE_TYPE, DRIVERS_LICENSE_BACK_TYPE])
     .order('updated_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-  const status: LicenseStatus = !data ? 'missing'
-    : data.form_status === 'approved' ? 'approved'
-    : data.form_status === 'rejected' ? 'rejected'
+  const latest = (type: string) => (data ?? []).find(d => d.document_type === type)
+  const front = latest(DRIVERS_LICENSE_TYPE)
+  const back  = latest(DRIVERS_LICENSE_BACK_TYPE)
+  const sides = [front?.form_status, back?.form_status]
+  const status: LicenseStatus =
+    sides.every(s => s === 'approved') ? 'approved'
+    : sides.includes('rejected')       ? 'rejected'
+    : sides.includes(undefined)        ? 'missing'
     : 'review'
-  return { status, expiry_date: data?.expiry_date ?? null }
+  return { status, expiry_date: front?.expiry_date ?? null }
 }
 
 // Starts Marley's insurance step when BOTH Heather has completed and HR has approved the hire's

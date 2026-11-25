@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
 import { CLEARANCE_ID_DOC_TYPES } from '@/lib/clearance'
+import { documentDisplayLabel } from '@/lib/required-documents'
 import { loadProjectBlock, memberNames } from '@/lib/pm-server'
 import { reviewerGate } from '@/lib/clearance-review-server'
 
-const ID_LABELS: Record<string, string> = { drivers_license: 'Driver’s licence', alternative_id: 'Alternate ID' }
 
 // One package for the clearance reviewer: hire basics, the stage and its history, the two forms
 // (names only), the ID documents on file and the project information. No encrypted value is in
@@ -66,7 +66,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     },
     id_documents: (docs ?? [])
       .filter(d => d.form_status !== 'rejected')
-      .map(d => ({ id: d.id, label: ID_LABELS[d.document_type] ?? 'ID', status: d.form_status, uploaded_at: d.uploaded_at })),
+      .map(d => ({ id: d.id, label: documentDisplayLabel(d.document_type, 'ID'), status: d.form_status, uploaded_at: d.uploaded_at })),
     project: {
       ...project.block,
       manager_name:         manager?.full_name ?? null,

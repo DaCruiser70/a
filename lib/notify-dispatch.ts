@@ -6,8 +6,8 @@ import { noticeEmail, reminderEmail } from '@/lib/email-templates'
 import { DailyReminderPayloadSchema, TARGET_AUDIENCE, type ReminderTarget } from '@/lib/reminder-payload'
 import { loadReminderView } from '@/lib/reminders-render'
 import {
-  TEMPLATE_DEFS, AUDIENCES, AUDIENCE_LABELS, FLAG_SECTION_LABELS, linkPath, isNotificationTemplate,
-  type Audience, type FlagSection, type NotificationTemplate,
+  TEMPLATE_DEFS, AUDIENCES, AUDIENCE_LABELS, FLAG_SECTION_LABELS, RESUBMIT_SECTION_LABELS, linkPath, isNotificationTemplate,
+  type Audience, type FlagSection, type NotificationTemplate, type ResubmitSection,
 } from '@/lib/notification-templates'
 import { parsePayload, hrNotifyEmails, parseEmails } from '@/lib/notify'
 import { linkBase, loadRecipient, readableDate } from '@/lib/password-setup'
@@ -16,6 +16,9 @@ import { isRegion } from '@/lib/pm'
 import { VEHICLE_STEP_EMAILS, EQUIPMENT_LABELS } from '@/lib/stakeholder-mapping'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { hmacHex } from '@/lib/auth-secrets'
+import { torontoDate } from '@/lib/business-days'
+import { formatCalendarDate } from '@/lib/calendar-date'
+import { activeHrConfirmers } from '@/lib/hr-confirmers'
 
 // Server only. Sends queued notifications, each at most once:
 //   1. claim_notifications() claims a small batch (FOR UPDATE SKIP LOCKED; rows stuck in 'sending'
@@ -90,6 +93,12 @@ async function resolveAudience(admin: Admin, audience: Audience, row: Notificati
       const assigneeId = typeof payload.assigneeId === 'string' ? payload.assigneeId : null
       return assigneeId ? (await activeAccounts(admin, 'stakeholder', [assigneeId])).map(a => a.email) : []
     }
+    case 'hr_confirmers':
+      try {
+        return (await activeHrConfirmers(admin)).map(a => a.email)
+      } catch {
+        throw new LookupError()
+      }
     case 'vehicle_rob':
     case 'vehicle_heather':
     case 'vehicle_marley': {
@@ -179,16 +188,36 @@ async function renderNotice(admin: Admin, row: NotificationOutboxRow, template: 
     ? await admin.from('profiles').select('full_name, preferred_name, start_date').eq('id', row.newhire_id).maybeSingle()
     : { data: null }
   const fullName = hire?.full_name?.trim() ?? ''
+  const equipment = template === 'equipment_confirmed' ? await equipmentContext(admin, row, payload) : null
   return noticeEmail(template, {
     hireName:  fullName,
     firstName: hire?.preferred_name?.trim() || fullName.split(/\s+/)[0] || '',
     startDate: hire?.start_date ? readableDate(hire.start_date) : null,
     section:   template === 'item_flagged' ? FLAG_SECTION_LABELS[payload.section as FlagSection] ?? null : null,
-    taskNames: template === 'stakeholder_tasks_created' && Array.isArray(payload.taskKeys)
+    taskNames: (template === 'stakeholder_tasks_created' || template === 'hr_equipment_tasks_created') && Array.isArray(payload.taskKeys)
       ? (payload.taskKeys as string[]).map(k => EQUIPMENT_LABELS[k]).filter((n): n is string => !!n)
       : [],
     link: `${base}${linkPath(TEMPLATE_DEFS[template].link, row.newhire_id)}`,
+    formName: template === 'form_resubmitted' ? RESUBMIT_SECTION_LABELS[payload.section as ResubmitSection] ?? null : null,
+    ...(equipment ?? {}),
   })
+}
+
+// equipment_confirmed: the item's fixed label, the confirmer's name and the Toronto calendar date
+// of the confirmation, read now from the task (which must belong to this row's hire)
+async function equipmentContext(admin: Admin, row: NotificationOutboxRow, payload: Record<string, unknown>) {
+  const taskId = typeof payload.taskId === 'string' ? payload.taskId : null
+  const by     = typeof payload.confirmedBy === 'string' ? payload.confirmedBy : null
+  if (!taskId || !by || !row.newhire_id) return { itemName: null, confirmerName: null, confirmedOn: null }
+  const [{ data: task }, { data: person }] = await Promise.all([
+    admin.from('stakeholder_tasks').select('task_key, task_name, confirmed_at').eq('id', taskId).eq('newhire_id', row.newhire_id).maybeSingle(),
+    admin.from('profiles').select('full_name').eq('id', by).maybeSingle(),
+  ])
+  return {
+    itemName:      task ? EQUIPMENT_LABELS[task.task_key] ?? task.task_name ?? null : null,
+    confirmerName: person?.full_name?.trim() || null,
+    confirmedOn:   task?.confirmed_at ? formatCalendarDate(torontoDate(task.confirmed_at), 'long') : null,
+  }
 }
 
 // ── Row outcomes (each a single conditional statement on a row this run holds) ──

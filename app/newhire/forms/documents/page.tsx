@@ -60,7 +60,7 @@ const EMPTY_UPLOAD: UploadState = { file: null, dragging: false, uploading: fals
 const EMPTY_MULTI: MultiForm   = { open: false, label: '', expiry: '', file: null, dragging: false, uploading: false, error: '' }
 
 const SINGLE_DOC_TYPES = [
-  'td1_federal', 'td1_provincial', 'drivers_license',
+  'td1_federal', 'td1_provincial', 'drivers_license', 'drivers_license_back',
   'alternative_id', 'proof_of_insurance', 'cpic_background_check', 'work_permit',
 ]
 
@@ -197,7 +197,7 @@ function DocCard({
   required: boolean
   oneOf?: boolean       // one of two accepted documents (the ID): either satisfies the requirement
   notNeeded?: boolean   // the other accepted document is already approved or waiting on HR
-  needsExpiry: boolean
+  needsExpiry: boolean | 'optional'   // true: required; 'optional': shown, not required
   extra?: React.ReactNode
   notice?: string       // one line under the description (why this card is required, or not enough)
   doc: NewhireDocument | undefined
@@ -208,6 +208,8 @@ function DocCard({
   const isApproved = doc?.form_status === 'approved'
   const isRejected = doc?.form_status === 'rejected'
   const isReview   = doc?.form_status === 'review'
+  const expiryRequired = needsExpiry === true
+  const canUpload = !!uploadState.file && !uploadState.uploading && (!expiryRequired || !!uploadState.expiryDate)
 
   return (
     <div className="form-section-card">
@@ -284,7 +286,9 @@ function DocCard({
 
             {needsExpiry && (
               <div className="form-field">
-                <label className="form-label" htmlFor={`exp-${docType}`}>Expiry Date <span className="form-label-required">*</span></label>
+                <label className="form-label" htmlFor={`exp-${docType}`}>
+                  Expiry Date {expiryRequired ? <span className="form-label-required">*</span> : <span className="form-label-optional">(optional)</span>}
+                </label>
                 <input
                   id={`exp-${docType}`}
                   type="date"
@@ -305,9 +309,9 @@ function DocCard({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
               <button
                 className="form-btn-primary"
-                disabled={!uploadState.file || uploadState.uploading || (needsExpiry && !uploadState.expiryDate)}
+                disabled={!canUpload}
                 onClick={onUpload}
-                style={{ opacity: uploadState.file && !uploadState.uploading && (!needsExpiry || uploadState.expiryDate) ? 1 : 0.45, cursor: uploadState.file && !uploadState.uploading && (!needsExpiry || uploadState.expiryDate) ? 'pointer' : 'not-allowed', fontSize: '12px', padding: '9px 20px' }}
+                style={{ opacity: canUpload ? 1 : 0.45, cursor: canUpload ? 'pointer' : 'not-allowed', fontSize: '12px', padding: '9px 20px' }}
               >
                 {uploadState.uploading ? 'Uploading…' : 'Upload Document'}
                 {!uploadState.uploading && (
@@ -335,6 +339,8 @@ export default function DocumentsPage() {
   const [noInsurance, setNoInsurance]       = useState(false)
   // Assigned a company vehicle: the Driver's License is the required ID (the server decides)
   const [companyVehicle, setCompanyVehicle] = useState(false)
+  // The SIN starts with 9: a work permit is required (the server stores and sends the flag only)
+  const [needsWorkPermit, setNeedsWorkPermit] = useState(false)
   // Every required item (four forms + all required documents) is sent to HR, per the server
   const [allSent, setAllSent]               = useState(false)
 
@@ -357,6 +363,7 @@ export default function DocumentsPage() {
       const data = await res.json()
       setDocuments(data.documents ?? [])
       setCompanyVehicle(data.company_vehicle === true)
+      setNeedsWorkPermit(data.needs_work_permit === true)
     }
   }, [])
 
@@ -376,6 +383,7 @@ export default function DocumentsPage() {
       setOfficeLocation(typeof docsRes.office_location === 'string' ? docsRes.office_location : null)
       setDocuments(docsRes.documents ?? [])
       setCompanyVehicle(docsRes.company_vehicle === true)
+      setNeedsWorkPermit(docsRes.needs_work_permit === true)
       setLoading(false)
     }
     init().catch(() => setLoading(false))
@@ -455,18 +463,24 @@ export default function DocumentsPage() {
   }
 
   // ── Summary ────────────────────────────────────────────────────────────────
-  const docsItem       = computeDocumentsItem(documents, { companyVehicle })
+  const docReq         = { companyVehicle, needsWorkPermit }
+  const docsItem       = computeDocumentsItem(documents, docReq)
   const requiredCount  = docsItem.slots.filter(sl => sl.state !== 'missing').length
-  const REQUIRED_TOTAL = requiredDocumentSlots({ companyVehicle }).length
+  const REQUIRED_TOTAL = requiredDocumentSlots(docReq).length
 
   const summaryStatus = docsItem.status === 'flagged' ? 'rejected'
     : docsItem.status === 'approved' ? 'approved'
     : docsItem.missing.length === 0 ? 'review'
     : 'pending'
 
-  // ID: either accepted type satisfies it. Once one is approved or waiting on HR, the other is not needed.
+  // ID: the Driver's License (both sides) or the Alternative ID. Once one is complete and approved or
+  // waiting on HR, the other is not needed.
   const idState      = docsItem.slots.find(sl => sl.key === 'id')?.state ?? 'missing'
   const idCovered    = idState === 'approved' || idState === 'review'
+  const shownStatus  = (type: string) => getDoc(type)?.form_status
+  const activeDoc    = (type: string) => shownStatus(type) === 'approved' || shownStatus(type) === 'review'
+  // An existing single-file licence counts as the front; the hire is asked for the back
+  const frontOnly    = !!getDoc('drivers_license') && !getDoc('drivers_license_back')
 
   return (
     <div className="form-page">
@@ -555,23 +569,40 @@ export default function DocumentsPage() {
 
           <div className="doc-id-notice" role="note">
             {companyVehicle
-              ? <><strong>Driver&apos;s License required:</strong> you have been assigned a company vehicle, so an Alternative ID is not enough.</>
-              : <><strong>ID required:</strong> upload your Driver&apos;s License <strong>or</strong> an Alternative ID (you only need one).</>}
+              ? <><strong>Driver&apos;s License required, front and back:</strong> you have been assigned a company vehicle, so an Alternative ID is not enough.</>
+              : <><strong>ID required:</strong> upload your Driver&apos;s License (<strong>front and back</strong>) <strong>or</strong> an Alternative ID (you only need one).</>}
           </div>
 
           <DocCard
             docType="drivers_license"
-            docLabel="Driver's License"
-            description="Required if you will be driving a company vehicle. Also accepted as primary ID for PSPC and RCMP security clearances."
+            docLabel="Driver's License: front"
+            description="The front of your licence, with your photo. Required if you will be driving a company vehicle. Also accepted as primary ID for PSPC and RCMP security clearances."
             required={companyVehicle}
             oneOf={!companyVehicle}
-            notice={companyVehicle ? 'Required because you have been assigned a company vehicle.' : undefined}
-            notNeeded={!companyVehicle && idCovered && getDoc('drivers_license')?.form_status !== 'approved' && getDoc('drivers_license')?.form_status !== 'review'}
+            notice={companyVehicle ? 'Required because you have been assigned a company vehicle. Upload both the front and the back.' : 'Upload both the front and the back of your licence.'}
+            notNeeded={!companyVehicle && idCovered && !activeDoc('drivers_license')}
             needsExpiry={true}
             doc={getDoc('drivers_license')}
             uploadState={uploadStates['drivers_license']}
             onUploadChange={p => updateUpload('drivers_license', p)}
-            onUpload={() => handleUpload('drivers_license', "Driver's License")}
+            onUpload={() => handleUpload('drivers_license', "Driver's License: front")}
+          />
+
+          <DocCard
+            docType="drivers_license_back"
+            docLabel="Driver's License: back"
+            description="The back of the same licence. Both sides are needed for your Driver's License to count."
+            required={companyVehicle}
+            oneOf={!companyVehicle}
+            notice={frontOnly
+              ? 'We have the front of your Driver’s License. Please upload the back as well.'
+              : companyVehicle ? 'Required because you have been assigned a company vehicle.' : undefined}
+            notNeeded={!companyVehicle && idCovered && !activeDoc('drivers_license_back')}
+            needsExpiry={false}
+            doc={getDoc('drivers_license_back')}
+            uploadState={uploadStates['drivers_license_back']}
+            onUploadChange={p => updateUpload('drivers_license_back', p)}
+            onUpload={() => handleUpload('drivers_license_back', "Driver's License: back")}
           />
 
           <DocCard
@@ -581,7 +612,7 @@ export default function DocumentsPage() {
             required={false}
             oneOf={!companyVehicle}
             notice={companyVehicle ? 'Not enough for a company vehicle, please upload your Driver’s License.' : undefined}
-            notNeeded={!companyVehicle && idCovered && getDoc('alternative_id')?.form_status !== 'approved' && getDoc('alternative_id')?.form_status !== 'review'}
+            notNeeded={!companyVehicle && idCovered && !activeDoc('alternative_id')}
             needsExpiry={false}
             doc={getDoc('alternative_id')}
             uploadState={uploadStates['alternative_id']}
@@ -839,8 +870,9 @@ export default function DocumentsPage() {
             docType="work_permit"
             docLabel="Work Permit"
             description="If you are not a Canadian citizen or permanent resident, please upload your current work permit."
-            required={false}
-            needsExpiry={true}
+            required={needsWorkPermit}
+            notice={needsWorkPermit ? 'Your SIN starts with 9, so we also need a copy of your work permit.' : undefined}
+            needsExpiry="optional"
             doc={getDoc('work_permit')}
             uploadState={uploadStates['work_permit']}
             onUploadChange={p => updateUpload('work_permit', p)}

@@ -4,7 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
 import { z } from 'zod'
-import { computeHireStatus, companyVehicleHires } from '@/lib/hire-status'
+import { computeHireStatus, documentRequirementsFor } from '@/lib/hire-status'
 import { queueNotification } from '@/lib/notify'
 import { planChip, todayIso } from '@/lib/manager-plan'
 import { getClearanceRequirements, computeClearanceStatus } from '@/lib/clearance'
@@ -49,7 +49,7 @@ export async function GET() {
     : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }]
   const docsByUser: Record<string, { document_type: string; form_status: string }[]> = {}
   for (const d of docRows.data ?? []) (docsByUser[d.user_id] ??= []).push(d)
-  const vehicleHires = await companyVehicleHires(admin, hireIds)
+  const docReqs = await documentRequirementsFor(admin, hireIds)
 
   // Batched queries for every listed hire's manager plan, clearance form and project-management
   // request (no per-row lookups)
@@ -78,7 +78,7 @@ export async function GET() {
     const computed = computeHireStatus([
       piMap[p.id]?.form_status, biMap[p.id]?.form_status,
       siMap[p.id]?.form_status, poMap[p.id]?.form_status,
-    ], docsByUser[p.id] ?? [], { companyVehicle: vehicleHires.has(p.id) })
+    ], docsByUser[p.id] ?? [], docReqs.get(p.id))
     const timestamps = [
       piMap[p.id]?.submitted_at, biMap[p.id]?.submitted_at,
       siMap[p.id]?.submitted_at, poMap[p.id]?.submitted_at,

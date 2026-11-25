@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
 import { rateLimit, rateLimitKey } from '@/lib/rate-limit'
-import { afterHireFormSaved } from '@/lib/submission-server'
+import { afterHireFormSaved, afterResubmit, sentBackVersion } from '@/lib/submission-server'
 import { recomputeProfileStatus } from '@/lib/hire-status'
 import { encryptFields, decryptFields } from '@/lib/encrypt'
 import { esc } from '@/lib/safe-html'
@@ -90,6 +90,8 @@ export async function POST(request: Request) {
   }
 
   const admin = createServiceClient()
+  // Read before the save: was this form sent back by HR? (one "resubmitted" email to HR if so)
+  const sentBack = await sentBackVersion(admin, user.id, 'personal')
 
   const { error } = await admin
     .from('personal_info')
@@ -115,6 +117,7 @@ export async function POST(request: Request) {
     message:      `<strong>${esc(fields.first_name)} ${esc(fields.last_name)}</strong> submitted personal information`,
     performed_by: user.id,
   })
+  await afterResubmit(admin, user.id, 'personal', sentBack)
 
   // Sent to HR on save; the save that completes every required form queues HR's notice once
   const { complete, justCompleted } = await afterHireFormSaved(admin, user.id)
