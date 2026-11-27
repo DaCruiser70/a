@@ -170,6 +170,21 @@ safety certification) allow several.
 2. Clearance type RCMP or PSPC & RCMP → `clearance_unlocked` to the hire.
 3. PSPC & RCMP with a project region → PM request opens in that region (J10).
 4. HR reassigns → old manager loses access; new manager gets `manager_plan_requested`.
+5. Day One (Phase 5) is not on the manager form any more. HR fills it on the Plan & Project tab and
+   submits → `day_one_shared` to the manager once (a double click sends one). The manager's Day 1
+   box shows it read only and takes notes (500 characters, who and when). HR changes it →
+   "Updated" marker and `day_one_updated` once. Other managers and other roles → 404 / 403; no PUT
+   for managers. **(test-notifications, testPhase5)**
+
+### J8b. Delete a new hire (Phase 6) — `A` **(test-notifications, testPhase6)** + `E`
+1. HR → Overview → Danger zone → Delete new hire. The button stays off until the full name is typed
+   exactly; Cancel and Escape close the dialog. → the hire, every row, every file and the login are
+   gone (`hire_leftovers()` empty); queued emails never send; ONE audit entry (HR user, hire id,
+   counts, no personal data); a second delete → 404. Another person's sent reminder and HR's
+   unsent digest that mention the hire keep their recipients and status, lose the hire's id
+   (`outbox_payloads_scrubbed`), and the digest still renders with the other hires only.
+2. Wrong name → 400; a staff, stakeholder or mixed-role account → 404; non-HR → 403; no session →
+   401; a sixth attempt in 15 minutes → 429.
 
 ### J9. Reassign manager — covered in J8 step 4. Also: reassign to the same manager → `unchanged`,
 no new request and no email; an unknown manager → 400; a retried reassign → no duplicate email.
@@ -327,6 +342,8 @@ get "[TEST → roles]" in the subject and a "Would have gone to" line; codes get
 | form_resubmitted | HR | hire resubmits a sent-back form, document or clearance form | once per send-back (a double click sends one) |
 | equipment_confirmed | HR | a stakeholder or a named HR confirmer confirms an equipment task | once per task |
 | hr_equipment_tasks_created | the named HR confirmers (Kavi, Charmaine) | HR saves Phone, Safety Training, Benefits or Timesheet | once per batch of new items |
+| day_one_shared | the hire's assigned manager | HR first submits Day One (Plan & Project tab) | once (dedupe: Day One version) |
+| day_one_updated | the hire's assigned manager | HR changes Day One after submitting (the same text again sends nothing) | once per change (dedupe: Day One version) |
 | daily_reminder | hire / manager / stakeholder / PM / payroll / HR digest | daily cron, cadence rules | at most one per person per day |
 | sign-in code (direct) | the account (or the PM member) | password step | per request |
 | reveal code (direct) | the HR / clearance user | reveal request | per request |

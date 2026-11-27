@@ -18,6 +18,8 @@ export const NOTIFICATION_TEMPLATES = [
   'clearance_changes_needed', 'clearance_rejected', 'form_resubmitted', 'equipment_confirmed',
   // Phase 4: HR-confirmed equipment items assigned to the named HR confirmers
   'hr_equipment_tasks_created',
+  // Phase 5: HR shared or changed the hire's Day One plan (to the assigned manager)
+  'day_one_shared', 'day_one_updated',
 ] as const
 export type NotificationTemplate = typeof NOTIFICATION_TEMPLATES[number]
 
@@ -62,6 +64,7 @@ export const LINK_ROUTES = {
   hr_hire_clearance: (id: string) => `/hr/newhire/${id}?tab=clearance`,
   hr_hire_equipment: (id: string) => `/hr/newhire/${id}?tab=equipment`,
   manager_hire:      (id: string) => `/manager/newhire/${id}`,
+  manager_hire_day_one: (id: string) => `/manager/newhire/${id}#day-one`,
   pm_hire:           (id: string) => `/project-mgmt/newhire/${id}`,
   clearance_hire:    (id: string) => `/clearance/newhire/${id}`,
   stakeholder_hire:  (id: string) => `/stakeholder/newhire/${id}`,
@@ -83,7 +86,7 @@ export type LinkRoute = keyof typeof LINK_ROUTES
 // Where a hire-specific link falls back to when the row has no hire (the portal's home)
 const LINK_FALLBACK: Record<LinkRoute, string> = {
   hr_hire: '/hr/dashboard', hr_hire_clearance: '/hr/dashboard', hr_hire_equipment: '/hr/dashboard',
-  manager_hire: '/manager/dashboard', pm_hire: '/project-mgmt/dashboard', clearance_hire: '/clearance/dashboard',
+  manager_hire: '/manager/dashboard', manager_hire_day_one: '/manager/dashboard', pm_hire: '/project-mgmt/dashboard', clearance_hire: '/clearance/dashboard',
   stakeholder_hire: '/stakeholder/dashboard', payroll_queue: '/payroll/dashboard',
   newhire_forms: '/newhire/forms', newhire_clearance: '/newhire/forms/clearance', newhire_welcome: '/newhire/welcome',
   stakeholder_home: '/stakeholder/dashboard', manager_home: '/manager/dashboard', pm_home: '/project-mgmt/dashboard',
@@ -139,6 +142,10 @@ export const TEMPLATE_DEFS: Record<NotificationTemplate, TemplateDef> = {
   // Both named HR confirmers (either can confirm); the link is the hire's HR Equipment tab, never the
   // stakeholder portal
   hr_equipment_tasks_created: { label: 'HR equipment item to confirm',                 audience: ['hr_confirmers'],   link: 'hr_hire_equipment' },
+  // HR submitted (shared) or changed the Day One plan: the assigned manager, a link only, never the
+  // content. One per submit or change (the dedupe version is the Day One version number).
+  day_one_shared:             { label: 'Day One plan shared with the manager',        audience: ['manager'],         link: 'manager_hire_day_one' },
+  day_one_updated:            { label: 'Day One plan updated',                        audience: ['manager'],         link: 'manager_hire_day_one' },
 }
 
 export const TEMPLATE_LABELS: Record<NotificationTemplate, string> = Object.fromEntries(

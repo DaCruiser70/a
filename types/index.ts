@@ -76,6 +76,28 @@ export type ManagerPlan = {
   updated_at:        string
 }
 
+// Day One (20261126_day_one.sql): written by HR only; the manager reads it and appends notes
+export type DayOnePlan = {
+  hire_id:          string
+  day_one_contact:  string | null
+  first_day_gear:   string | null
+  version:          number
+  source:           'hr' | 'manager_plan'   // manager_plan: carried over from the manager's plan, not yet submitted by HR
+  submitted_by:     string | null
+  submitted_at:     string | null
+  updated_by:       string | null
+  updated_at:       string
+  created_at:       string
+}
+
+export type DayOneNote = {
+  id:         string
+  hire_id:    string
+  author_id:  string | null
+  note:       string
+  created_at: string
+}
+
 export type ClearanceInfo = {
   id:                 string
   user_id:            string
@@ -569,6 +591,18 @@ export type Database = {
         Update:        Partial<Pick<GettingToKnowYou, 'answers' | 'important_people_enc' | 'status' | 'submitted_at' | 'updated_at'>>
         Relationships: []
       }
+      day_one_plans: {
+        Row:           DayOnePlan
+        Insert:        never   // written only through save_day_one()
+        Update:        never
+        Relationships: []
+      }
+      day_one_notes: {
+        Row:           DayOneNote
+        Insert:        Pick<DayOneNote, 'hire_id' | 'author_id' | 'note'>
+        Update:        never   // notes are appended, never edited
+        Relationships: []
+      }
       stakeholder_tasks: {
         Row:    StakeholderTask
         Insert: Omit<StakeholderTask, 'id' | 'created_at' | 'completion_note_enc' | 'hidden_from_stakeholder'> & {
@@ -675,6 +709,11 @@ export type Database = {
       microsoft_pm_account: {
         Args:    { p_region: string }
         Returns: Array<{ id: string; active: boolean }>
+      }
+      // 20261126_day_one.sql
+      save_day_one: {
+        Args:    { p_hire_id: string; p_contact: string | null; p_gear: string | null; p_actor_id: string }
+        Returns: Array<{ outcome: 'created' | 'updated' | 'unchanged'; new_version: number }>
       }
     }
     Enums: {}

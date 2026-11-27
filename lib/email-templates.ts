@@ -349,6 +349,17 @@ function noticeParts(template: NotificationTemplate, c: NoticeContext): NoticePa
         button: 'Open the equipment tab',
       }
     }
+    // ── Phase 5: Day One (a link only, never the content or a note) ──
+    case 'day_one_shared': return {
+      subject: forName('Day One plan ready'), heading: 'Day One plan ready',
+      paragraphs: [`HR has shared the Day One plan for ${name}. You can read it in the portal and add your own notes.`],
+      details: starts, button: 'Open the Day One plan',
+    }
+    case 'day_one_updated': return {
+      subject: forName('Day One plan updated'), heading: 'Day One plan updated',
+      paragraphs: [`HR has updated the Day One plan for ${name}. The latest version is in the portal.`],
+      details: starts, button: 'Open the Day One plan',
+    }
     // Built by reminderEmail() instead; this is only a safe fallback
     case 'daily_reminder': return {
       subject: 'Onboarding reminders', heading: 'Onboarding reminders',

@@ -49,6 +49,9 @@ export const PAYLOAD_SCHEMAS = {
   // Ids only: the item, the person and the date are looked up when the email is sent
   equipment_confirmed:        z.strictObject({ taskId: z.uuid(), confirmedBy: z.uuid() }),
   hr_equipment_tasks_created: z.strictObject({ taskKeys: z.array(z.string().regex(/^[a-z0-9_]{1,40}$/)).min(1).max(20) }),
+  // The manager the plan belongs to when HR saved Day One (re-checked as active at send time)
+  day_one_shared:             z.strictObject({ managerId: z.uuid() }),
+  day_one_updated:            z.strictObject({ managerId: z.uuid() }),
 } satisfies Record<NotificationTemplate, z.ZodType>
 
 export type NotificationPayload<T extends NotificationTemplate> = z.infer<typeof PAYLOAD_SCHEMAS[T]>
@@ -78,6 +81,7 @@ export function parseEmails(value: string | string[]): string[] {
 function audienceKey(template: NotificationTemplate, payload: Record<string, unknown>): string {
   const base = TEMPLATE_DEFS[template].audience.join('+')
   if (template === 'manager_plan_requested')    return `${base}:${payload.managerId}`
+  if (template === 'day_one_shared' || template === 'day_one_updated') return `${base}:${payload.managerId}`
   if (template === 'pm_request_created')        return `${base}:${payload.region}`
   if (template === 'stakeholder_tasks_created') return `${base}:${payload.assigneeId}`
   // One per person per day: the person is an HMAC of the address the reminder was grouped by

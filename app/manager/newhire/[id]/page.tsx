@@ -7,6 +7,7 @@ import '../../../../styles/pages/form-pages.css'
 import '../../../../styles/components/portal-theme.css'
 import '../../../../styles/pages/manager.css'
 import PortalHeader from '@/components/ui/PortalHeader'
+import DayOneBox from '@/components/manager/DayOneBox'
 import { PlanStatusBadge, OverdueBadge, formatPlanDate } from '@/components/ui/PlanBadges'
 import { REGIONS } from '@/lib/regions'
 import { TRAINING_KEYS, TRAINING_LABELS, TRAINING_OTHER_MAX, type TrainingKey } from '@/lib/training-options'
@@ -85,12 +86,12 @@ function TextAreaField({
   )
 }
 
-function SectionCard({ icon, tone, title, sub, children, footer }: {
+function SectionCard({ icon, tone, title, sub, children, footer, id }: {
   icon: React.ReactNode; tone: 'navy' | 'amber' | 'green'; title: string; sub: string
-  children: React.ReactNode; footer?: React.ReactNode
+  children: React.ReactNode; footer?: React.ReactNode; id?: string
 }) {
   return (
-    <section className="form-section-card" aria-label={title}>
+    <section className="form-section-card" aria-label={title} id={id}>
       <div className="form-section-header">
         <div className={`form-section-icon ${tone}`} aria-hidden="true">{icon}</div>
         <div>
@@ -376,21 +377,13 @@ export default function ManagerPlanPage() {
             ))}
           </SectionCard>
 
-          {/* ── DAY ONE ── */}
+          {/* ── DAY ONE: filled in by HR (read only here), with the manager's own notes ── */}
           <SectionCard
-            tone="green" title="Day one" sub="Help them feel welcome from the first morning"
+            id="day-one"
+            tone="green" title="Day one" sub="Filled in by HR. Read it here and add your own notes."
             icon={<svg viewBox="0 0 24 24" fill="none" stroke="#0D5C46" strokeWidth="1.8" strokeLinecap="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>}
           >
-            <TextAreaField
-              field="day_one_contact" label="Who will meet them and show them around?" rows={2}
-              value={answers.day_one_contact} error={errors.day_one_contact}
-              onChange={v => set('day_one_contact', v)}
-            />
-            <TextAreaField
-              field="first_day_gear" label="Any gear they need on day one (PPE, tools, vehicle)?" rows={2}
-              value={answers.first_day_gear} error={errors.first_day_gear}
-              onChange={v => set('first_day_gear', v)}
-            />
+            <DayOneBox hireId={hireId} />
           </SectionCard>
 
           {/* ── CLEARANCE ── */}

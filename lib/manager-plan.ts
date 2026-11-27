@@ -23,8 +23,10 @@ export const CLEARANCE_LABELS: Record<ClearanceType, string> = {
 }
 
 // Every manager_plans column the app reads. Queries name these instead of selecting *.
+// day_one_contact / first_day_gear are no longer read or written: Day One moved to HR (lib/day-one.ts,
+// day_one_plans). The columns stay in the table untouched; 20261126_day_one.sql copied their values.
 // One string literal (not concatenated) so the typed client can infer the row shape.
-export const PLAN_COLUMNS = 'id, newhire_id, manager_id, status, due_date, assignment_seq, training_items, training_other, schedule_wk1_2, schedule_wk2_3, schedule_wk3_4, schedule_month2, schedule_month3, day_one_contact, first_day_gear, anything_else, clearance_type, project_number, project_region, submitted_at, created_at, updated_at'
+export const PLAN_COLUMNS = 'id, newhire_id, manager_id, status, due_date, assignment_seq, training_items, training_other, schedule_wk1_2, schedule_wk2_3, schedule_wk3_4, schedule_month2, schedule_month3, anything_else, clearance_type, project_number, project_region, submitted_at, created_at, updated_at'
 
 // ── Current answers ───────────────────────────────────────────────────────────
 
@@ -43,7 +45,7 @@ export const SCHEDULE_LABELS: Record<ScheduleField, string> = {
 
 // Free-text columns the plan form writes (the project number is written only under PSPC & RCMP)
 export const PLAN_TEXT_FIELDS = [
-  ...SCHEDULE_FIELDS, 'day_one_contact', 'first_day_gear', 'anything_else',
+  ...SCHEDULE_FIELDS, 'anything_else',
 ] as const
 
 export type PlanAnswers = {
@@ -55,8 +57,6 @@ export type PlanAnswers = {
   schedule_wk3_4:          string
   schedule_month2:         string
   schedule_month3:         string
-  day_one_contact:         string
-  first_day_gear:          string
   anything_else:           string
   clearance_type:          ClearanceType
   project_number:          string
@@ -66,7 +66,7 @@ export type PlanAnswers = {
 export const EMPTY_PLAN: PlanAnswers = {
   training_items: [], training_other_selected: false, training_other: '',
   schedule_wk1_2: '', schedule_wk2_3: '', schedule_wk3_4: '', schedule_month2: '', schedule_month3: '',
-  day_one_contact: '', first_day_gear: '', anything_else: '',
+  anything_else: '',
   clearance_type: 'none',
   project_number: '', project_region: '',
 }
@@ -90,8 +90,6 @@ export const PlanDraftSchema = z.strictObject({
   schedule_wk3_4:          text,
   schedule_month2:         text,
   schedule_month3:         text,
-  day_one_contact:         text,
-  first_day_gear:          text,
   anything_else:           text,
   clearance_type:          z.enum(CLEARANCE_TYPES),
   project_number:          text,
@@ -159,8 +157,6 @@ export function answersFromRow(row: Partial<ManagerPlan>): PlanAnswers {
     schedule_wk3_4:          row.schedule_wk3_4  ?? '',
     schedule_month2:         row.schedule_month2 ?? '',
     schedule_month3:         row.schedule_month3 ?? '',
-    day_one_contact:         row.day_one_contact ?? '',
-    first_day_gear:          row.first_day_gear  ?? '',
     anything_else:           row.anything_else   ?? '',
     clearance_type:          clearance,
     project_number:          row.project_number  ?? '',

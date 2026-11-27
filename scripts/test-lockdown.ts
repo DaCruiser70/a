@@ -34,6 +34,7 @@ const TABLES: Record<string, { col: string; value: string | boolean }> = {
   audit_log: { col: 'id', value: ZERO }, banking_info: { col: 'id', value: ZERO },
   clearance_info: { col: 'id', value: ZERO }, clearance_stage_history: { col: 'id', value: ZERO },
   clearance_tracking: { col: 'id', value: ZERO }, equipment_provisioning: { col: 'id', value: ZERO },
+  day_one_notes: { col: 'id', value: ZERO }, day_one_plans: { col: 'hire_id', value: ZERO },
   getting_to_know_you: { col: 'user_id', value: ZERO },
   hr_notes: { col: 'id', value: ZERO }, manager_plans: { col: 'id', value: ZERO },
   managers: { col: 'id', value: ZERO }, microsoft_identities: { col: 'id', value: ZERO },
@@ -71,6 +72,10 @@ const FUNCTIONS: Record<string, Record<string, unknown>> = {
   remove_microsoft_identities: { p_user_id: ZERO },
   microsoft_member_candidates: { p_email: 'probe@example.invalid' },
   microsoft_pm_account: { p_region: PROBE },
+  save_day_one: { p_hire_id: ZERO, p_contact: null, p_gear: null, p_actor_id: ZERO },
+  delete_new_hire: { p_hire_id: ZERO, p_actor_id: ZERO, p_confirm_name: PROBE },
+  hire_leftovers: { p_hire_id: ZERO },
+  orphan_hire_files: {},
   is_hr: {},
 }
 
@@ -96,7 +101,9 @@ async function main() {
   const anon = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } })
 
   for (const [table, key] of Object.entries(TABLES)) {
-    const read = await anon.from(table).select(key.col, { count: 'exact', head: true })
+    // Not a HEAD request: a refused HEAD has no body, so its error carries no code and looked
+    // "inconclusive". One row at most is asked for, and only the outcome is counted, never printed.
+    const read = await anon.from(table).select(key.col).limit(1)
     // A SELECT that "succeeds" with 0 rows can still be RLS hiding rows: counted as open, so it is seen
     record(`${table}: select`, read.error)
     const upd = await anon.from(table).update({ [key.col]: key.value }).eq(key.col, key.value)

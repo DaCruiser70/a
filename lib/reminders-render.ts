@@ -160,21 +160,23 @@ export async function loadReminderView(admin: Admin, p: DailyReminderPayload, ba
   if (d && of('hr').length) {
     const all = await names(admin, [...d.stalled, ...d.flagged.map(f => f.hireId), ...d.plans, ...d.pm.map(x => x.hireId), ...d.payroll, ...d.needsCall])
     const n = (id: string) => all.get(id)?.name ?? 'A new hire'
+    // A hire deleted since the morning snapshot (Phase 6) drops out of every list and count
+    const live = (id: string) => all.has(id)
     const { data: tasks } = d.tasks.length
       ? await admin.from('stakeholder_tasks').select('id, newhire_id, task_name').in('id', d.tasks)
       : { data: [] as { id: string; newhire_id: string; task_name: string }[] }
     const taskHires = await names(admin, (tasks ?? []).map(t => t.newhire_id))
-    const atLimit = d.pm.filter(x => x.atLimit)
+    const atLimit = d.pm.filter(x => x.atLimit && live(x.hireId))
 
     const sections: [string, string[]][] = [
-      ['Stalled hires', d.stalled.map(n)],
-      ['Flagged forms not fixed', d.flagged.map(f => `${n(f.hireId)}: ${FLAG_SECTION_LABELS[f.form]}`)],
+      ['Stalled hires', d.stalled.filter(live).map(n)],
+      ['Flagged forms not fixed', d.flagged.filter(f => live(f.hireId)).map(f => `${n(f.hireId)}: ${FLAG_SECTION_LABELS[f.form]}`)],
       ['Stakeholder tasks overdue', (tasks ?? []).map(t => `${t.task_name} for ${taskHires.get(t.newhire_id)?.name ?? 'a new hire'}`)],
-      ['Manager plans overdue', d.plans.map(n)],
-      ['Project management requests overdue', d.pm.map(x => `${n(x.hireId)} (${x.region}, ${x.state === 'open' ? 'not claimed' : 'claimed, not done'})`)],
+      ['Manager plans overdue', d.plans.filter(live).map(n)],
+      ['Project management requests overdue', d.pm.filter(x => live(x.hireId)).map(x => `${n(x.hireId)} (${x.region}, ${x.state === 'open' ? 'not claimed' : 'claimed, not done'})`)],
       ['Project management requests at their reminder limit', atLimit.map(x => `${n(x.hireId)} (${x.region})`)],
-      ['Payroll waiting', d.payroll.map(n)],
-      ['Hires at their reminder limit: needs a call', d.needsCall.map(n)],
+      ['Payroll waiting', d.payroll.filter(live).map(n)],
+      ['Hires at their reminder limit: needs a call', d.needsCall.filter(live).map(n)],
       ['Regions with no active team', d.noTeam.map(r => `No active team for ${r}`)],
     ]
     const counts = sections.filter(([, items]) => items.length).map(([title, items]) => `${title}: ${items.length}`)

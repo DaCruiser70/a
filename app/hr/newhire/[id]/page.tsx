@@ -20,6 +20,8 @@ import AuditLogCard from '@/components/hr/hire/AuditLogCard'
 import VehicleRequestRow from '@/components/hr/hire/VehicleRequestRow'
 import PasswordLinkCard from '@/components/hr/hire/PasswordLinkCard'
 import HrConfirmCard from '@/components/hr/hire/HrConfirmCard'
+import DayOneCard from '@/components/hr/hire/DayOneCard'
+import DeleteHireCard from '@/components/hr/hire/DeleteHireCard'
 import { VEHICLE_STEP_LABELS, VEHICLE_TASK_KEYS, type LicenseStatus, type VehicleStep } from '@/lib/vehicle'
 import RevealModal, { type RevealedBanking, type RevealedPersonal, type RevealResult } from '@/components/hr/hire/RevealModal'
 import { PHONE_CHOICE_LABELS, WORK_PHONE_PLATFORM_LABELS, formatDob } from '@/lib/personal-info'
@@ -129,6 +131,8 @@ export default function HRNewHirePage() {
   const [stakeholderTasks, setStakeholderTasks] = useState<(StakeholderTask & { stakeholder_name: string | null; has_note: boolean; hr_confirm?: boolean; confirmed_by_name?: string | null })[] | null>(null)
   // The signed-in HR user is a named HR confirmer (Kavi or Charmaine): the server decides
   const [canConfirmHr, setCanConfirmHr]         = useState(false)
+  // Set once the hire is deleted with something to report (files not removed, a leftover found)
+  const [deletedNotice, setDeletedNotice]       = useState<string | null>(null)
   // Company vehicle request step (Rob → Heather → Marley); null when the hire has no request
   const [vehicleStep, setVehicleStep]           = useState<VehicleStep | null>(null)
   // The hire's Driver's License as the vehicle request sees it (for the step pill's reason)
@@ -270,6 +274,18 @@ export default function HRNewHirePage() {
       .then(data => { setStakeholderTasks(data.tasks ?? []); setVehicleStep(data.vehicle?.step ?? null); setVehicleLicense(data.vehicle?.license ?? null); setCanConfirmHr(data.can_confirm === true) })
       .catch(() => setStakeholderTasks([]))
   }, [hireId, equipmentOpened])
+
+  if (deletedNotice) {
+    return (
+      <div className="hh-fullscreen">
+        <div className="hh-fullscreen-inner" role="alert">
+          <div className="hh-fullscreen-text">The new hire was deleted.</div>
+          <div className="hh-fullscreen-text">{deletedNotice}</div>
+          <button type="button" className="hh-btn" onClick={() => router.replace('/hr/dashboard')}>Back to Dashboard</button>
+        </div>
+      </div>
+    )
+  }
 
   if (loadError) {
     return (
@@ -677,7 +693,7 @@ export default function HRNewHirePage() {
         <div className="hh-body">
 
           {/* ── OVERVIEW ── */}
-          {panel('overview', (
+          {panel('overview', (<>
             <div className="hh-split">
               <div className="hh-col">
                 <OverviewPanel
@@ -909,7 +925,17 @@ export default function HRNewHirePage() {
                 </section>
               </div>
             </div>
-          ))}
+
+            {/* ── DANGER ZONE (Phase 6): kept apart, at the very end of the Overview ── */}
+            <DeleteHireCard
+              hireId={hireId}
+              hireName={hire.name}
+              onDeleted={warning => {
+                if (warning) setDeletedNotice(warning)
+                else router.replace('/hr/dashboard')
+              }}
+            />
+          </>))}
 
           {/* ── FORMS & DOCUMENTS ── */}
           {panel('forms', (
@@ -1486,6 +1512,14 @@ export default function HRNewHirePage() {
                 }}
               />
               <div>
+                <DayOneCard
+                  hireId={hireId}
+                  onSaved={(message, outcome) => {
+                    addAuditLocal(outcome === 'created' ? 'green' : 'navy',
+                      outcome === 'created' ? '<strong>HR</strong> shared the Day One plan with the manager' : '<strong>HR</strong> updated the Day One plan')
+                    toastAndRefresh(message)
+                  }}
+                />
                 <PmRequestCard
                   hireId={hireId}
                   onToast={toastAndRefresh}

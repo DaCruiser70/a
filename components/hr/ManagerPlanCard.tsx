@@ -250,10 +250,6 @@ export default function ManagerPlanCard({
               <div className="mpc-group">First three months</div>
               {SCHEDULE_FIELDS.map(f => <Row key={f} label={SCHEDULE_LABELS[f]} text={a[f]} />)}
 
-              <div className="mpc-group">Day one</div>
-              <Row label="Who will meet them" text={a.day_one_contact} />
-              <Row label="Day-one gear" text={a.first_day_gear} />
-
               <div className="mpc-group">Clearance</div>
               <Row label="Clearance type"><ClearanceBadge type={a.clearance_type} /></Row>
               {showProject && (

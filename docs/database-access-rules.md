@@ -56,5 +56,36 @@ Short and strict. These hold for every table, function and bucket.
    both. The stakeholder portal and the HR page use the same function (`lib/stakeholder-confirm.ts`),
    which only confirms a pending task and records `stakeholder_tasks.confirmed_by`. Their task email
    links to the hire's HR Equipment tab.
-11. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
+   **Documented exception to "audit entries carry codes and ids only":** the audit message for these
+   confirmations names the confirming staff member (for example "Kavi Jegatheesan (HR) confirmed
+   Mobile Phone"), through `esc()`, so the activity view always names a real person. This covers the
+   confirming staff member's name only: never the hire's personal data, and never the note.
+11. **Day One belongs to HR.** `day_one_plans` (one row per hire) is written only by HR, through
+   `PUT /api/hr/hires/[id]/day-one`, which calls `save_day_one()`: one statement that inserts or
+   changes the row and bumps `version` only when the text really changes, so a double click sends one
+   email. The manager the hire's plan belongs to (`ownedPlan`) reads it through
+   `GET /api/manager/hires/[id]/day-one` and can only append notes (`day_one_notes`, 500 characters,
+   `POST` on the same route; there is no route that edits or deletes a note or changes HR's text).
+   Every other manager and role gets 404 or 403. The manager's email (`day_one_shared` /
+   `day_one_updated`) carries a link only, deduplicated by the Day One version. Audit entries say
+   "shared", "updated (version N)" or "added a Day One note", never the text. The old
+   `manager_plans.day_one_contact` / `first_day_gear` columns are no longer read or written.
+12. **Deleting a new hire is HR only, exactly-new-hire only, and complete.** `POST
+   /api/hr/hires/[id]/delete` (HR, 5 per 15 minutes, strict body) calls `delete_new_hire()`, which
+   refuses (404) anything whose role and roles are not exactly new hire (also in the sign-in
+   metadata) or that is linked to a managers row, and re-checks the typed full name itself. It
+   deletes every row of the hire in ONE transaction (each table explicitly, then the login account,
+   which ends every session and removes the profile and, by the existing cascade, the hire's own
+   audit entries), cancels the hire's queued emails, takes the hire's id out of other people's
+   stored emails (`notification_outbox.payload`, any status: the list entry holding it is removed;
+   recipients, template, status and dates are untouched; counted as `outbox_payloads_scrubbed`,
+   20261128_delete_hire_scrub_outbox.sql), and refuses with nothing deleted if a "who did
+   it" foreign key with no ON DELETE rule still points at the hire. Then the server removes the
+   listed storage files and `hire_leftovers()` searches every table, the three per-hire buckets and
+   the auth tables; anything left is reported, never hidden (`scripts/purge-orphan-hire-files.ts`
+   removes orphaned files, dry run by default). ONE audit entry is written, filed under the HR user
+   who deleted (the hire's own rows are gone): the hire's id and counts only, no name or personal
+   data. `delete_new_hire()`, `hire_leftovers()` and `orphan_hire_files()` are SECURITY DEFINER and
+   executable by the service role only.
+13. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
    the end of `supabase/migrations/20261112_database_lockdown.sql`.

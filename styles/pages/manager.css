@@ -224,3 +224,26 @@ fieldset.plan-fieldset legend { padding: 0; margin-bottom: 8px; }
   .mgr-hero h1 { font-size: 1.4rem; }
   .mgr-body { padding: 1.5rem 1rem; }
 }
+
+/* ── DAY ONE (Phase 5): HR's text read only, then the manager's notes ── */
+.d1 { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.d1-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.d1-from { font-size: 12px; color: #4A4640; }
+.d1-answers { margin: 0; display: grid; gap: 12px; }
+.d1-answer { padding: 12px 14px; border-radius: 10px; background: #FAF9F6; border: 1px solid #E2DED8; }
+.d1-answer dt { margin-bottom: 4px; }
+.d1-answer dd { margin: 0; }
+.d1-text { font-size: 14px; color: #1A1916; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.d1-text.empty { color: #888780; font-style: italic; }
+.d1-readonly { margin: 0; font-size: 12px; color: #6B6A66; }
+.d1-empty { padding: 14px 16px; border-radius: 12px; background: #FAF9F6; border: 1px dashed #D3CEC6; font-size: 13px; color: #4A4640; line-height: 1.5; }
+.d1-notes { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid rgba(0,0,0,0.06); padding-top: 14px; }
+.d1-notes-title { margin: 0; font-size: 13px; font-weight: 700; color: #1A1916; }
+.d1-note-list { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.d1-note { padding: 10px 12px; border-radius: 10px; background: var(--portal-soft, rgba(27,58,107,0.04)); border-left: 3px solid var(--portal-accent, #1B3A6B); }
+.d1-note-meta { font-size: 11.5px; font-weight: 600; color: #4A4640; margin-bottom: 3px; }
+.d1-optional { font-weight: 400; color: #888780; }
+.d1-note-actions { display: flex; justify-content: flex-end; }
+@media (max-width: 560px) {
+  .d1-note-actions .form-btn-secondary { width: 100%; }
+}

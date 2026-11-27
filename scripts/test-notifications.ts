@@ -19,7 +19,8 @@ import { readFileSync } from 'node:fs'
 import { applyFormStatus } from '../lib/form-status'
 import { afterResubmit } from '../lib/submission-server'
 import { loadSnapshot } from '../lib/reminders'
-import { hireReminderState } from '../lib/reminders-render'
+import { hireReminderState, loadReminderView } from '../lib/reminders-render'
+import { DailyReminderPayloadSchema } from '../lib/reminder-payload'
 import { sinChecksumValid } from '../lib/field-limits'
 import { torontoDate } from '../lib/business-days'
 import { formatCalendarDate } from '../lib/calendar-date'
@@ -30,6 +31,7 @@ import { dispatchNotifications, mergeRecipients, resolveRecipients, type Recipie
 import { pmHeldInOtherRegion, pmRequestInRegion, pmRequestsInRegion, syncPmRequest } from '../lib/pm-server'
 import { pmGreetingName, pmRegionWarnings } from '../lib/pm'
 import { EMPTY_PLAN, PlanPutSchema, fieldErrors } from '../lib/manager-plan'
+import { DayOneNoteSchema } from '../lib/day-one'
 import { mailConfig, mailerCanDeliver, planNotice, graphMessage, sendNotice, type NoticeHooks, type NoticeMessage, type NoticeResult } from '../lib/mailer'
 import { noticeEmail } from '../lib/email-templates'
 import { GET as cronGET } from '../app/api/cron/dispatch-notifications/route'
@@ -278,6 +280,8 @@ async function main() {
   if (!manager) throw new Error('no manager row to test with')
   await testPhase2(manager)
   await testPhase4()
+  await testPhase5()
+  await testPhase6()
   await testCleanup()
 }
 
@@ -515,7 +519,12 @@ async function testPhase2(manager: { id: string }) {
   } as never)
   const reject = () => send(`/api/hr/hires/${hireId}/clearance/review`, 'POST', { kind: 'rcmp', action: 'reject', reason: REASON }, hr.cookie)
   const [r1, r2] = await Promise.all([reject(), reject()])   // a double click
-  check('clearance: a double-clicked reject saves once (one 200, one 409)', [r1.status, r2.status].sort().join() === '200,409')
+  // Two outcomes are both correct, depending on timing: the two requests overlap (the updated_at guard
+  // refuses the second: 200 + 409), or the second reads the row after the first saved and finds it
+  // already sent back (200 + 200, the same as "rejecting again" below). Either way the emails go once,
+  // which the next check holds strictly.
+  const pair = [r1.status, r2.status].sort().join()
+  check('clearance: a double-clicked reject never fails (200 + 409, or 200 + 200 when the second saw it sent back)', pair === '200,409' || pair === '200,200')
   const toHire = await outboxFor(hireId, 'clearance_changes_needed')
   const toHr   = await outboxFor(hireId, 'clearance_rejected')
   check('clearance: the hire is emailed once, HR once', toHire.length === 1 && toHr.length === 1
@@ -756,6 +765,437 @@ async function testPhase4() {
       snap.tasks.filter(t => t.hireId === hireId).every(t => t.hrConfirm === true))
   } finally {
     if (savedList === undefined) delete env.TEST_HR_CONFIRMER_EMAILS; else env.TEST_HR_CONFIRMER_EMAILS = savedList
+  }
+}
+
+// ── Phase 5 (Nov 23): Day One moves from the manager to HR ──
+// HR writes Day One; the hire's own manager reads it and appends notes; everyone else is refused.
+// One email per submit or change (a double click sends one), with a link only. Route checks need the
+// app running and 20261126_day_one.sql run; otherwise they are skipped with a note.
+async function testPhase5() {
+  // Pure: Day One is gone from the manager form, its schema and its route
+  check('day one: not in the manager plan answers any more', !('day_one_contact' in EMPTY_PLAN) && !('first_day_gear' in EMPTY_PLAN))
+  check('day one: the manager plan save refuses Day One fields (strict)', !PlanPutSchema.safeParse({
+    action: 'draft', plan: { ...EMPTY_PLAN, day_one_contact: 'x' },
+  }).success)
+  const managerPage = readFileSync('app/manager/newhire/[id]/page.tsx', 'utf8')
+  check('day one: the manager form has no Day One inputs, only the read-only box',
+    !/field="day_one_contact"|field="first_day_gear"/.test(managerPage) && /<DayOneBox hireId=\{hireId\} \/>/.test(managerPage))
+  const managerRoute = readFileSync('app/api/manager/hires/[id]/day-one/route.ts', 'utf8')
+  check('day one: the manager route can read and add notes only (no PUT, PATCH or DELETE)',
+    /export async function GET/.test(managerRoute) && /export async function POST/.test(managerRoute)
+    && !/export async function (PUT|PATCH|DELETE)/.test(managerRoute))
+  const planCode = readFileSync('app/api/manager/hires/[id]/plan/route.ts', 'utf8') + readFileSync('lib/manager-plan.ts', 'utf8').replace(/^\s*\/\/.*$/gm, '')
+  check('day one: the plan save no longer reads or writes the old Day One columns', !/day_one_contact|first_day_gear/.test(planCode))
+  check('day one: notes are 1 to 500 characters', DayOneNoteSchema.safeParse({ note: 'a'.repeat(500) }).success
+    && !DayOneNoteSchema.safeParse({ note: 'a'.repeat(501) }).success && !DayOneNoteSchema.safeParse({ note: '   ' }).success)
+
+  const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+    console.log('INFO  the app is not running: Day One route checks skipped (start it and run again)')
+    return
+  }
+  if ((await admin.from('day_one_plans').select('hire_id', { head: true, count: 'exact' })).error) {
+    console.log('INFO  day_one_plans is missing: run the Phase 5 SQL (20261126_day_one.sql), then the Day One route checks run')
+    return
+  }
+
+  const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+  const local: string[] = []
+  const managerRows: string[] = []
+  async function account(role: 'hr' | 'manager' | 'stakeholder' | 'newhire', label: string, fullName: string) {
+    const email = `selftest-p5-${label}-${runId}@example.com`
+    const password = randomBytes(24).toString('base64url')
+    const { data: u, error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { role, roles: [role] }, user_metadata: { full_name: fullName },
+    })
+    if (error || !u.user) throw new Error('could not create a test account')
+    local.push(u.user.id)
+    await admin.from('profiles').update({ role, roles: [role], full_name: fullName }).eq('id', u.user.id)
+    if (role === 'newhire') return { id: u.user.id, email, cookie: '', name: fullName, managerId: '' }
+    const anon = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { data: signedIn } = await anon.auth.signInWithPassword({ email, password })
+    if (!signedIn.session) throw new Error('could not sign in a test account')
+    const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+    const chunks = value.match(/.{1,3180}/g) ?? []
+    const cookie = [
+      ...(chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)),
+      `${OTP_SESSION_COOKIE}=${await signOtpSession(u.user.id)}`,
+    ].join('; ')
+    let managerId = ''
+    if (role === 'manager') {
+      const { data: m } = await admin.from('managers').insert({ full_name: fullName, email, user_id: u.user.id, active: true }).select('id').single()
+      if (!m) throw new Error('could not create a test managers row')
+      managerRows.push(m.id)
+      managerId = m.id
+    }
+    return { id: u.user.id, email, cookie, name: fullName, managerId }
+  }
+
+  try {
+    const hire  = await account('newhire', 'hire', `Selftest Dayone ${runId}`)
+    const hire2 = await account('newhire', 'hire2', `Selftest Carried ${runId}`)
+    const hr    = await account('hr', 'hr', `Selftest Dayonehr ${runId}`)
+    const mgrA  = await account('manager', 'mgra', `Selftest Managera ${runId}`)
+    const mgrB  = await account('manager', 'mgrb', `Selftest Managerb ${runId}`)
+    const stake = await account('stakeholder', 'st', `Selftest Dayonestake ${runId}`)
+    await admin.from('manager_plans').insert({ newhire_id: hire.id, manager_id: mgrA.managerId, status: 'requested' })
+    await admin.from('manager_plans').insert({ newhire_id: hire2.id, manager_id: mgrA.managerId, status: 'requested' })
+
+    const call = (path: string, method: string, body: unknown, cookie?: string) => fetch(`${base}${path}`, {
+      method, headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const hrPath  = (id: string) => `/api/hr/hires/${id}/day-one`
+    const mgrPath = (id: string) => `/api/manager/hires/${id}/day-one`
+    const CONTACT = `Selftest contact ${runId} meets them at reception`
+    const GEAR    = `Selftest gear ${runId} boots and hard hat`
+    const NOTE    = `Selftest manager note ${runId}`
+    const body = { day_one_contact: CONTACT, first_day_gear: GEAR }
+    const hasContent = (t: string) => t.includes('Selftest contact') || t.includes('Selftest gear') || t.includes('Selftest manager note')
+
+    // Who may write
+    check('day one: no session → 401', (await call(hrPath(hire.id), 'PUT', body)).status === 401)
+    check('day one: the manager cannot write HR\'s Day One (403)', (await call(hrPath(hire.id), 'PUT', body, mgrA.cookie)).status === 403)
+    check('day one: a stakeholder cannot write it (403)', (await call(hrPath(hire.id), 'PUT', body, stake.cookie)).status === 403)
+    check('day one: the manager cannot use the HR route to read it either (403)', (await call(hrPath(hire.id), 'GET', undefined, mgrA.cookie)).status === 403)
+    check('day one: unknown fields refused (strict)', (await call(hrPath(hire.id), 'PUT', { ...body, version: 9 }, hr.cookie)).status === 400)
+    check('day one: both questions empty refused', (await call(hrPath(hire.id), 'PUT', { day_one_contact: '', first_day_gear: ' ' }, hr.cookie)).status === 400)
+    check('day one: over 2000 characters refused', (await call(hrPath(hire.id), 'PUT', { day_one_contact: 'a'.repeat(2001), first_day_gear: null }, hr.cookie)).status === 400)
+    check('day one: a staff account has no Day One (404)', (await call(hrPath(hr.id), 'PUT', body, hr.cookie)).status === 404)
+    const before = await (await call(mgrPath(hire.id), 'GET', undefined, mgrA.cookie)).json()
+    check('day one: before HR submits, the manager sees nothing', before.plan === null)
+    check('day one: the manager cannot add notes before HR shares it (409)', (await call(mgrPath(hire.id), 'POST', { note: NOTE }, mgrA.cookie)).status === 409)
+    check('day one: nothing queued before HR submits', (await outboxFor(hire.id, 'day_one_shared')).length === 0)
+
+    // HR submits, double-clicked: one change, one email
+    const [p1, p2] = await Promise.all([call(hrPath(hire.id), 'PUT', body, hr.cookie), call(hrPath(hire.id), 'PUT', body, hr.cookie)])
+    const outs = [(await p1.json()).outcome, (await p2.json()).outcome].sort().join()
+    check('day one: a double-clicked submit saves once (created + unchanged)', p1.status === 200 && p2.status === 200 && outs === 'created,unchanged')
+    const shared = await outboxFor(hire.id, 'day_one_shared')
+    check('day one: the manager is emailed once', shared.length === 1 && shared[0].audience.join() === 'manager')
+    check('day one: the queued row holds the manager id only', JSON.stringify(shared[0]?.payload) === JSON.stringify({ managerId: mgrA.managerId }))
+    const [sm] = await capture(shared.map(r => r.id))
+    check('day one: the email goes to the hire\'s manager only', !!sm && sm.recipients.length === 1 && sm.recipients[0] === mgrA.email)
+    check('day one: the email links to the manager\'s Day 1 box', !!sm && sm.text.includes(`/manager/newhire/${hire.id}#day-one`))
+    check('day one: no Day One content in the email', !!sm && ![sm.subject, sm.html, sm.text].some(hasContent))
+
+    // The manager reads it (read only) and adds notes
+    const v1 = await (await call(mgrPath(hire.id), 'GET', undefined, mgrA.cookie)).json()
+    check('day one: the manager sees HR\'s text, not marked updated', v1.plan?.day_one_contact === CONTACT && v1.plan?.first_day_gear === GEAR
+      && v1.plan?.updated === false && v1.plan?.carried_over === false && v1.plan?.submitted_by === hr.name)
+    check('day one: the manager has no way to change it (PUT → 405)', (await call(mgrPath(hire.id), 'PUT', body, mgrA.cookie)).status === 405)
+    check('day one: another manager cannot read it (404)', (await call(mgrPath(hire.id), 'GET', undefined, mgrB.cookie)).status === 404)
+    check('day one: another manager cannot add a note (404)', (await call(mgrPath(hire.id), 'POST', { note: NOTE }, mgrB.cookie)).status === 404)
+    check('day one: HR and stakeholders cannot use the manager route (403)', (await call(mgrPath(hire.id), 'GET', undefined, hr.cookie)).status === 403
+      && (await call(mgrPath(hire.id), 'POST', { note: NOTE }, stake.cookie)).status === 403)
+    check('day one: a note over 500 characters is refused', (await call(mgrPath(hire.id), 'POST', { note: 'a'.repeat(501) }, mgrA.cookie)).status === 400)
+    check('day one: a note with unknown fields is refused', (await call(mgrPath(hire.id), 'POST', { note: NOTE, author_id: hr.id }, mgrA.cookie)).status === 400)
+    check('day one: the manager adds a note', (await call(mgrPath(hire.id), 'POST', { note: NOTE }, mgrA.cookie)).status === 200)
+    const v2 = await (await call(mgrPath(hire.id), 'GET', undefined, mgrA.cookie)).json()
+    check('day one: the note is labelled with who and when, and HR\'s text is unchanged', v2.notes?.length === 1 && v2.notes[0].note === NOTE
+      && v2.notes[0].author === mgrA.name && !!v2.notes[0].created_at && v2.plan?.day_one_contact === CONTACT && v2.plan?.version === 1)
+    const hrView = await (await call(hrPath(hire.id), 'GET', undefined, hr.cookie)).json()
+    check('day one: HR sees the manager\'s note', hrView.notes?.length === 1 && hrView.notes[0].author === mgrA.name && hrView.has_manager === true)
+
+    // HR changes it, double-clicked: "Updated" for the manager and one more email
+    const changed = { day_one_contact: `${CONTACT} at 8`, first_day_gear: GEAR }
+    const [u1, u2] = await Promise.all([call(hrPath(hire.id), 'PUT', changed, hr.cookie), call(hrPath(hire.id), 'PUT', changed, hr.cookie)])
+    check('day one: a double-clicked change saves once (updated + unchanged)',
+      [(await u1.json()).outcome, (await u2.json()).outcome].sort().join() === 'unchanged,updated')
+    const updatedRows = await outboxFor(hire.id, 'day_one_updated')
+    check('day one: the manager is emailed once for the change', updatedRows.length === 1 && (await outboxFor(hire.id, 'day_one_shared')).length === 1)
+    const v3 = await (await call(mgrPath(hire.id), 'GET', undefined, mgrA.cookie)).json()
+    check('day one: the manager sees the latest version marked Updated, the note kept', v3.plan?.day_one_contact === changed.day_one_contact
+      && v3.plan?.updated === true && v3.plan?.version === 2 && v3.notes?.length === 1)
+    const [um] = await capture(updatedRows.map(r => r.id))
+    check('day one: the update email goes to the manager, with no content', !!um && um.subject.includes('Day One plan updated')
+      && um.recipients.join() === mgrA.email && ![um.subject, um.html, um.text].some(hasContent))
+    check('day one: saving the same text again sends nothing', (await (await call(hrPath(hire.id), 'PUT', changed, hr.cookie)).json()).outcome === 'unchanged'
+      && (await outboxFor(hire.id, 'day_one_updated')).length === 1)
+
+    // Audit: codes only, never the text or the note
+    const { data: audits } = await admin.from('audit_log').select('message, performed_by').eq('user_id', hire.id)
+    const msgs = (audits ?? []).map(a => a.message)
+    check('day one: audit entries for share, update and note, once each, by the right person',
+      msgs.filter(m => m === '<strong>HR</strong> shared the Day One plan with the manager').length === 1
+      && msgs.filter(m => m === '<strong>HR</strong> updated the Day One plan (version 2)').length === 1
+      && (audits ?? []).filter(a => a.message === '<strong>Manager</strong> added a Day One note' && a.performed_by === mgrA.id).length === 1)
+    const rows = JSON.stringify((await admin.from('notification_outbox').select('payload, dedupe_key').eq('newhire_id', hire.id)).data ?? [])
+    check('day one: no Day One text or note in any audit entry or queued row', !msgs.some(hasContent) && !hasContent(rows) && !rows.includes('@'))
+
+    // Carried over from a manager's old plan (what SQL statement 8 does): the manager still sees it, no
+    // email until HR submits it, and HR's first submit counts as sharing it
+    await admin.from('day_one_plans').insert({ hire_id: hire2.id, day_one_contact: CONTACT, first_day_gear: null, version: 1, source: 'manager_plan' } as never)
+    const c1 = await (await call(mgrPath(hire2.id), 'GET', undefined, mgrA.cookie)).json()
+    check('carried over: the manager still sees what they had entered, marked as carried over',
+      c1.plan?.carried_over === true && c1.plan?.day_one_contact === CONTACT && (await outboxFor(hire2.id, 'day_one_shared')).length === 0)
+    const c2 = await (await call(hrPath(hire2.id), 'PUT', { day_one_contact: CONTACT, first_day_gear: null }, hr.cookie)).json()
+    check('carried over: HR submitting it unchanged shares it (one email)', c2.outcome === 'created' && (await outboxFor(hire2.id, 'day_one_shared')).length === 1)
+    const c3 = await (await call(mgrPath(hire2.id), 'GET', undefined, mgrA.cookie)).json()
+    check('carried over: it then shows as HR\'s, not marked updated', c3.plan?.carried_over === false && c3.plan?.updated === false)
+  } finally {
+    // Hires first (their plans, Day One rows, notes and notices go with them), then the managers rows
+    const hireIds = local.slice(0, 2)
+    for (const id of local) await admin.auth.admin.deleteUser(id)
+    if (managerRows.length) await admin.from('managers').delete().in('id', managerRows)
+    for (const id of hireIds) await admin.from('notification_keys').delete().like('dedupe_key', `day_one_%:${id}:%`)
+  }
+}
+
+// ── Phase 6 (Nov 23): delete a new hire, completely and permanently ──
+// A temporary hire gets a row in every table that holds hire data and files in all three per-hire
+// buckets (plus one older file outside the hire's folder, recorded only on a row). HR deletes it
+// through the real route; hire_leftovers() then searches every table, the buckets and the auth tables.
+async function testPhase6() {
+  const route = readFileSync('app/api/hr/hires/[id]/delete/route.ts', 'utf8')
+  check('delete: HR only, 5 per 15 minutes, strict body', /requireRole\('hr'\)/.test(route)
+    && /rateLimitKey\('hr:delete-hire', user\.id\), 5, 15 \* 60\)/.test(route) && /z\.strictObject\(/.test(route))
+  check('delete: SharePoint mirror TODO is in place', /TODO\(SharePoint mirror\)/.test(readFileSync('lib/delete-hire-server.ts', 'utf8')))
+
+  const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+    console.log('INFO  the app is not running: delete-hire route checks skipped (start it and run again)')
+    return
+  }
+  type Rpc = (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { code?: string } | null }>
+  const rpc = admin.rpc.bind(admin) as unknown as Rpc
+  const leftovers = async (id: string) => {
+    const { data, error } = await rpc('hire_leftovers', { p_hire_id: id })
+    if (error) return null
+    return (data as { location: string; n: number }[]) ?? []
+  }
+  if ((await leftovers('00000000-0000-0000-0000-000000000000')) === null) {
+    console.log('INFO  hire_leftovers() is missing: run the Phase 6 SQL (20261127_delete_new_hire.sql), then the delete checks run')
+    return
+  }
+
+  const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+  const local: string[] = []
+  let managerRow: string | null = null
+  const otherOutbox: string[] = []   // other people's stored emails seeded below (removed at the end)
+  const legacy =`selftest-legacy-${runId}/${randomBytes(16).toString('hex')}.pdf`
+  async function account(roles: string[], label: string, fullName: string, otp: boolean) {
+    const email = `selftest-p6-${label}-${runId}@example.com`
+    const password = randomBytes(24).toString('base64url')
+    const { data: u, error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { role: roles[0], roles }, user_metadata: { full_name: fullName },
+    })
+    if (error || !u.user) throw new Error('could not create a test account')
+    local.push(u.user.id)
+    await admin.from('profiles').update({ role: roles[0] as 'hr', roles: roles as 'hr'[], full_name: fullName }).eq('id', u.user.id)
+    const anon = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { data: signedIn } = await anon.auth.signInWithPassword({ email, password })
+    if (!signedIn.session) throw new Error('could not sign in a test account')
+    const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+    const chunks = value.match(/.{1,3180}/g) ?? []
+    const cookie = [
+      ...(chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)),
+      ...(otp ? [`${OTP_SESSION_COOKIE}=${await signOtpSession(u.user.id)}`] : []),
+    ].join('; ')
+    return { id: u.user.id, email, cookie, name: fullName }
+  }
+
+  try {
+    const NAME  = `Selftest Deleteme ${runId}`
+    const hire  = await account(['newhire'], 'hire', NAME, false)
+    const hrA   = await account(['hr'], 'hra', `Selftest Deleterhra ${runId}`, true)
+    const hrB   = await account(['hr'], 'hrb', `Selftest Deleterhrb ${runId}`, true)
+    const stake = await account(['stakeholder'], 'st', `Selftest Deletestake ${runId}`, true)
+    const mixed = await account(['newhire', 'stakeholder'], 'mixed', `Selftest Mixedroles ${runId}`, false)
+    const H = hire.id
+    const now = new Date().toISOString()
+    const later = new Date(Date.now() + 3600_000).toISOString()
+    const uuid = () => [8, 4, 4, 4, 12].map(n => randomBytes(n / 2).toString('hex')).join('-')
+
+    // ── Files in all three buckets (and one older file outside the hire's folder) ──
+    const pdf = () => new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a])], { type: 'application/pdf' })
+    const files: [string, string][] = [
+      ['newhire-documents', `${H}/drivers_license/${uuid()}.pdf`],
+      ['newhire-documents', `${H}/drivers_license_back/${uuid()}.pdf`],
+      ['newhire-documents', `${H}/work_permit/${uuid()}.pdf`],
+      ['newhire-documents', legacy],
+      ['void-cheques',      `${H}/void-cheque-${uuid()}.pdf`],
+      ['clearance-files',   `${H}/rcmp-${uuid()}.pdf`],
+      ['clearance-files',   `${H}/fingerprint-${uuid()}.pdf`],
+    ]
+    let uploadFailures = 0
+    for (const [bucket, path] of files) {
+      const { error } = await admin.storage.from(bucket).upload(path, pdf(), { contentType: 'application/pdf' })
+      if (error) uploadFailures++
+    }
+    check('delete setup: 7 files stored across the three buckets', uploadFailures === 0)
+
+    // ── A row in every table that holds hire data ──
+    const { data: mgr } = await admin.from('managers').insert({ full_name: `Selftest Delmanager ${runId}`, email: `selftest-p6-mgr-${runId}@example.com`, active: true }).select('id').single()
+    managerRow = mgr?.id ?? null
+    const seeds: [string, Record<string, unknown>][] = [
+      ['personal_info', { user_id: H, first_name: 'Selftest', last_name: 'Deleteme', date_of_birth: '1990-01-01', phone: '4165550100', personal_email: `selftest-p6-personal-${runId}@example.com`,
+        street: '1 Test St', city: 'Toronto', province: 'ON', postal_code: 'M5V 1A1', emergency_name: 'Test Contact', emergency_relationship: 'Friend', emergency_phone: '4165550101', form_status: 'review', submitted_at: now }],
+      ['banking_info', { user_id: H, bank_name: 'TD', account_type: 'Chequing', institution_number_enc: 'selftest', transit_number_enc: 'selftest', account_number_enc: 'selftest',
+        void_cheque_path: files[4][1], form_status: 'review', submitted_at: now }],
+      ['sin_info', { user_id: H, sin_enc: 'selftest', form_status: 'review', submitted_at: now }],
+      ['policy_acknowledgements', { user_id: H, signature: 'Selftest', agreed_at: now, form_status: 'review', submitted_at: now }],
+      ...files.slice(0, 4).map(([, path], i) => ['newhire_documents', {
+        user_id: H, document_type: ['drivers_license', 'drivers_license_back', 'work_permit', 'other'][i], document_label: 'Selftest', file_path: path, file_name: 'selftest.pdf', form_status: 'review',
+      }] as [string, Record<string, unknown>]),
+      ['clearance_info', { user_id: H, rcmp_path: files[5][1], fingerprint_path: files[6][1], form_status: 'review' }],
+      ['clearance_tracking', { newhire_id: H }],
+      ['clearance_stage_history', { newhire_id: H, to_stage: 'needs_review', actor_id: hrA.id }],
+      ['getting_to_know_you', { user_id: H, status: 'draft', answers: {} }],
+      ['stakeholder_tasks', { newhire_id: H, assigned_to: hrA.id, task_key: 'phone', task_name: 'Mobile Phone', task_details: null, status: 'pending', confirmed_at: null }],
+      ['vehicle_requests', { newhire_id: H, step: 'rob' }],
+      ['equipment_provisioning', { user_id: H, items: { phone: true }, saved_by: hrA.id }],
+      ['manager_plans', { newhire_id: H, manager_id: managerRow, status: 'requested' }],
+      ['day_one_plans', { hire_id: H, day_one_contact: 'Selftest', version: 1, source: 'hr', submitted_by: hrA.id, submitted_at: now, updated_by: hrA.id }],
+      ['day_one_notes', { hire_id: H, author_id: hrA.id, note: 'Selftest note' }],
+      ['pm_requests', { newhire_id: H, region: 'Ontario', status: 'open' }],
+      ['hr_notes', { user_id: H, note_text: 'Selftest', created_by: hrA.id }],
+      ['reveal_codes', { hr_user_id: hrA.id, hire_id: H, grp: 'sin', purpose: 'reveal', code_hash: randomBytes(32).toString('hex'), expires_at: later }],
+      ['password_setup_tokens', { user_id: H, token_hash: randomBytes(32).toString('hex'), purpose: 'welcome', expires_at: later, created_by: hrA.id, delivery_status: 'pending' }],
+      ['otp_codes', { user_id: H, code_hash: randomBytes(32).toString('hex'), expires_at: later }],
+      ['microsoft_identities', { profile_id: H, ms_issuer: 'selftest', ms_subject: `selftest-${runId}` }],
+      ['staff_login_flags', { user_id: H }],
+      ['sign_in_events', { method: 'password', outcome: 'refused', reason: 'selftest', user_id: H }],
+      ['audit_log', { user_id: H, performed_by: H, action_type: 'navy', message: 'Selftest entry by the hire' }],
+      ['audit_log', { user_id: H, performed_by: hrA.id, action_type: 'navy', message: 'Selftest entry by HR' }],
+    ]
+    const seedFailures: string[] = []
+    for (const [table, row] of seeds) {
+      const { error } = await admin.from(table as 'hr_notes').insert(row as never)
+      if (error) seedFailures.push(`${table} (${error.code})`)
+    }
+    check(`delete setup: a row in every hire table${seedFailures.length ? ` (failed: ${seedFailures.join(', ')})` : ''}`, seedFailures.length === 0)
+    // Queued emails for the hire (and their dedupe keys)
+    await queueNotification({ template: 'item_flagged', hireId: H, payload: { section: 'sin' }, version: `selftest-${runId}-p6a` })
+    await queueNotification({ template: 'hire_all_set', hireId: H, payload: {}, version: `selftest-${runId}-p6b` })
+    const queued = await outboxFor(H, 'item_flagged')
+    const queuedIds = [...queued, ...(await outboxFor(H, 'hire_all_set'))].map(r => r.id)
+    check('delete setup: two emails queued for the hire', queuedIds.length === 2)
+
+    // Other people's stored emails that mention the hire (follow-up fix): a manager's SENT reminder
+    // and HR's digest not yet sent. Both also name another, living hire (the mixed account), who must
+    // stay. The digest's send time is far ahead so nothing could claim it during the run.
+    const OTHER = mixed.id
+    const today = torontoDate(new Date())
+    const managerTo = [{ kind: 'manager' as const, id: managerRow! }]
+    const hrTo = [{ kind: 'hr' as const, h: randomBytes(16).toString('hex') }]
+    const sentPayload = {
+      date: today, person: randomBytes(16).toString('hex'), to: managerTo,
+      sections: { plans: [H, OTHER], pmOpen: [{ hireId: H, region: 'Ontario' }, { hireId: OTHER, region: 'Ontario' }] },
+      refs: [`mp:${H}:1`, `mp:${OTHER}:1`],
+    }
+    const digestPayload = {
+      date: today, person: randomBytes(16).toString('hex'), to: hrTo,
+      sections: { digest: {
+        stalled: [H, OTHER], flagged: [{ hireId: H, form: 'sin' }], tasks: [], plans: [H],
+        pm: [{ hireId: H, region: 'Ontario', state: 'open', atLimit: true }], payroll: [], needsCall: [H], noTeam: [], dead: 0,
+      } },
+      refs: [`hu:${H}`],
+    }
+    check('delete setup: the two stored reminders are valid reminder payloads',
+      DailyReminderPayloadSchema.safeParse(sentPayload).success && DailyReminderPayloadSchema.safeParse(digestPayload).success)
+    const othersRows: Record<'sent' | 'digest', string> = { sent: '', digest: '' }
+    for (const [label, payload, audience, status] of [
+      ['sent', sentPayload, ['manager'], 'sent'], ['digest', digestPayload, ['hr'], 'queued'],
+    ] as const) {
+      const { data: row } = await admin.from('notification_outbox').insert({
+        dedupe_key: `daily_reminder:none:person:selftest-${runId}-p6-${label}`, template: 'daily_reminder', newhire_id: null,
+        audience: [...audience], payload: payload as unknown as Record<string, unknown>, status,
+        ...(status === 'sent' ? { sent_at: now } : { send_after: new Date(Date.now() + 30 * 86_400_000).toISOString() }),
+      }).select('id').single()
+      othersRows[label] = row?.id ?? ''
+    }
+    otherOutbox.push(...Object.values(othersRows).filter(Boolean))
+    check('delete setup: another person\'s sent reminder and HR\'s queued digest mention the hire', !!othersRows.sent && !!othersRows.digest)
+    const digestBefore = await loadReminderView(admin, DailyReminderPayloadSchema.parse(digestPayload), base)
+    check('delete setup: before the delete, the digest lists both hires', !!digestBefore && JSON.stringify(digestBefore).includes('Stalled hires: 2'))
+
+    const before = await leftovers(H)
+    check('delete setup: the leftover search finds the hire across many tables, storage and sign-in', (before ?? []).length >= 20
+      && (before ?? []).some(l => l.location === 'storage' && l.n === 6) && (before ?? []).some(l => l.location === 'auth.users'))
+
+    const del = (id: string, body: unknown, cookie?: string) => fetch(`${base}/api/hr/hires/${id}/delete`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body),
+    })
+    const exists = async (id: string) => !!(await admin.from('profiles').select('id').eq('id', id).maybeSingle()).data
+
+    // ── Refusals (HR A uses five of its five attempts; the sixth is rate limited) ──
+    check('delete: no session → 401', (await del(H, { confirmName: NAME })).status === 401)
+    check('delete: a stakeholder → 403', (await del(H, { confirmName: NAME }, stake.cookie)).status === 403)
+    const wrong = await del(H, { confirmName: `${NAME.toLowerCase()}` }, hrA.cookie)
+    check('delete: a wrongly typed name (case differs) is refused, nothing deleted', wrong.status === 400 && await exists(H))
+    check('delete: unknown fields refused (strict)', (await del(H, { confirmName: NAME, force: true }, hrA.cookie)).status === 400 && await exists(H))
+    check('delete: an HR (staff) account is refused, even with its exact name', (await del(hrB.id, { confirmName: hrB.name }, hrA.cookie)).status === 404 && await exists(hrB.id))
+    check('delete: an account with more than the new-hire role is refused', (await del(mixed.id, { confirmName: mixed.name }, hrA.cookie)).status === 404 && await exists(mixed.id))
+    check('delete: a malformed id → 404', (await del('not-a-uuid', { confirmName: NAME }, hrA.cookie)).status === 404)
+    check('delete: more than 5 attempts in 15 minutes → 429', (await del(H, { confirmName: NAME }, hrA.cookie)).status === 429 && await exists(H))
+    check('delete: a stakeholder account is refused', (await del(stake.id, { confirmName: stake.name }, hrB.cookie)).status === 404 && await exists(stake.id))
+    check('delete: still nothing removed after every refusal', JSON.stringify(await leftovers(H)) === JSON.stringify(before))
+
+    // ── The delete, double-clicked ──
+    const [d1, d2] = await Promise.all([del(H, { confirmName: NAME }, hrB.cookie), del(H, { confirmName: NAME }, hrB.cookie)])
+    check('delete: a double click deletes once (one 200, one 404)', [d1.status, d2.status].sort().join() === '200,404')
+    const ok = [d1, d2].find(r => r.status === 200)
+    const out = ok ? await ok.json() : {}
+    check('delete: every file removed, nothing left over, no warning', out.files?.found === 7 && out.files?.removed === 7 && out.files?.failed === 0
+      && Array.isArray(out.leftovers) && out.leftovers.length === 0 && out.warning === null)
+    check('delete: counts cover every table seeded', out.counts?.profile === 1 && out.counts?.newhire_documents === 4 && out.counts?.notifications_cancelled === 2
+      && out.counts?.audit_entries >= 2 && ['personal_info', 'banking_info', 'sin_info', 'policy_acknowledgements', 'clearance_info', 'clearance_tracking', 'clearance_stage_history',
+        'getting_to_know_you', 'stakeholder_tasks', 'vehicle_requests', 'equipment_provisioning', 'manager_plans', 'day_one_plans', 'day_one_notes', 'pm_requests', 'hr_notes',
+        'reveal_codes', 'password_setup_tokens', 'otp_codes', 'microsoft_identities', 'staff_login_flags', 'sign_in_events'].every(t => out.counts?.[t] >= 1))
+    check('delete: nothing remains in any table, storage folder or sign-in table', JSON.stringify(await leftovers(H)) === '[]')
+
+    // Other people's stored emails: still there, same recipients and status, the hire's id gone,
+    // the other hire kept, and still a valid reminder
+    const { data: others } = await admin.from('notification_outbox').select('id, status, audience, payload, template, newhire_id')
+      .in('id', [othersRows.sent, othersRows.digest])
+    const sentRow = others?.find(r => r.id === othersRows.sent)
+    const digestRow = others?.find(r => r.id === othersRows.digest)
+    const sp = sentRow?.payload as typeof sentPayload | undefined
+    const dp = digestRow?.payload as typeof digestPayload | undefined
+    // jsonb keeps its own key order (shorter keys first), so objects are compared with sorted keys
+    const canon = (v: unknown) => JSON.stringify(v, (_k, x) => x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) : x)
+    check('delete: the scrub was counted (outbox_payloads_scrubbed 2)', out.counts?.outbox_payloads_scrubbed === 2)
+    check('delete: another person\'s sent reminder remains, same recipient, without the hire id', !!sentRow && sentRow.status === 'sent'
+      && sentRow.template === 'daily_reminder' && sentRow.newhire_id === null && JSON.stringify(sentRow.audience) === '["manager"]'
+      && canon(sp?.to) === canon(managerTo) && !JSON.stringify(sp).includes(H)
+      && JSON.stringify(sp?.sections.plans) === JSON.stringify([OTHER]) && canon(sp?.sections.pmOpen) === canon([{ hireId: OTHER, region: 'Ontario' }])
+      && JSON.stringify(sp?.refs) === JSON.stringify([`mp:${OTHER}:1`]) && DailyReminderPayloadSchema.safeParse(sp).success)
+    check('delete: HR\'s unsent digest remains, same recipient and status, without the hire id', !!digestRow && digestRow.status === 'queued'
+      && JSON.stringify(digestRow.audience) === '["hr"]' && canon(dp?.to) === canon(hrTo) && !JSON.stringify(dp).includes(H)
+      && JSON.stringify(dp?.sections.digest.stalled) === JSON.stringify([OTHER]) && dp?.sections.digest.flagged.length === 0
+      && dp?.sections.digest.plans.length === 0 && dp?.sections.digest.pm.length === 0 && dp?.sections.digest.needsCall.length === 0
+      && JSON.stringify(dp?.refs) === '[]' && DailyReminderPayloadSchema.safeParse(dp).success)
+    const digestAfter = dp && DailyReminderPayloadSchema.safeParse(dp).success ? await loadReminderView(admin, DailyReminderPayloadSchema.parse(dp), base) : null
+    check('delete: the digest still renders, with the other hire only', !!digestAfter && JSON.stringify(digestAfter).includes('Stalled hires: 1')
+      && JSON.stringify(digestAfter).includes(mixed.name) && !JSON.stringify(digestAfter).includes('Deleteme') && !JSON.stringify(digestAfter).includes('reminder limit'))
+    let stillStored = 0
+    for (const [bucket, path] of files) if (!(await admin.storage.from(bucket).download(path)).error) stillStored++
+    check('delete: every stored file is gone, including the older one outside the hire folder', stillStored === 0)
+    check('delete: the login account is gone', !!(await admin.auth.admin.getUserById(H)).error)
+    check('delete: the hire\'s open session is ended (their API calls → 401)', (await fetch(`${base}/api/newhire/flag-sources`, { headers: { Cookie: hire.cookie } })).status === 401)
+    const sentAfter = await capture(queuedIds)
+    check('delete: the hire\'s queued emails are cancelled and never send', sentAfter.length === 0
+      && ((await admin.from('notification_outbox').select('id').in('id', queuedIds)).data ?? []).length === 0)
+    check('delete: deleting again → 404', (await del(H, { confirmName: NAME }, hrB.cookie)).status === 404)
+    const list = await (await fetch(`${base}/api/hr/dashboard`, { headers: { Cookie: hrB.cookie } })).text()
+    check('delete: HR\'s list no longer shows the hire', !list.includes(H))
+
+    // ── ONE audit entry: who, when, the id and counts; no personal data ──
+    const { data: audits } = await admin.from('audit_log').select('user_id, performed_by, message, created_at').like('message', `%${H}%`)
+    check('delete: exactly one audit entry, by the HR user, with the hire id', (audits ?? []).length === 1 && audits![0].performed_by === hrB.id
+      && audits![0].user_id === hrB.id && !!audits![0].created_at && audits![0].message.startsWith(`<strong>HR</strong> permanently deleted a new hire (id ${H}). Removed: `))
+    const msg = audits?.[0]?.message ?? ''
+    check('delete: the audit entry holds no name, email or personal data', !msg.includes('Selftest') && !msg.includes('@') && !msg.includes('Deleteme')
+      && !msg.includes('4165550100') && !msg.includes('Toronto') && /storage_files 7/.test(msg))
+    check('delete: the audit entry counts the scrubbed stored emails (outbox_payloads_scrubbed 2)', /outbox_payloads_scrubbed 2/.test(msg))
+  } finally {
+    if (otherOutbox.length) await admin.from('notification_outbox').delete().in('id', otherOutbox)
+    for (const id of local) await admin.auth.admin.deleteUser(id)
+    if (managerRow) await admin.from('managers').delete().eq('id', managerRow)
+    await admin.storage.from('newhire-documents').remove([legacy])
+    // The deletion's audit entry lives under the temporary HR user and went with it
   }
 }
 
