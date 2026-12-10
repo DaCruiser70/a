@@ -24,7 +24,7 @@ function readToken(): string | null {
 export default function SetPasswordForm() {
   const tokenRef = useRef<string | null>(null)
   const readRef  = useRef(false)
-  const headingRef = useRef<HTMLDivElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
 
   const [stage, setStage]         = useState<Stage>('checking')
@@ -77,7 +77,11 @@ export default function SetPasswordForm() {
     return () => window.removeEventListener('pagehide', clear)
   }, [])
 
+  // The same rules the server enforces (lib/password-rules.ts, used by /api/auth/password/set).
+  // A hint only: the server decides, and its messages are shown as they are.
   const checklist = passwordChecklist(password, confirm, emailName)
+  const rules     = checklist.filter(rule => rule.id !== 'match')
+  const matches   = checklist.find(rule => rule.id === 'match')?.ok ?? false
   const strength  = passwordStrength(password)
 
   async function handleSubmit(e: React.SyntheticEvent<HTMLFormElement>) {
@@ -114,7 +118,7 @@ export default function SetPasswordForm() {
   if (stage === 'checking') {
     return (
       <div className="login-card-body" aria-busy={!checkError}>
-        <div className="login-card-title">Set your password</div>
+        <h1 className="login-card-title">Welcome to AEM</h1>
         {checkError ? (
           <>
             <div className="login-error" role="alert">{checkError}</div>
@@ -135,7 +139,7 @@ export default function SetPasswordForm() {
   if (stage === 'done') {
     return (
       <div className="login-card-body">
-        <div className="login-card-title" tabIndex={-1} ref={headingRef}>Your password is set</div>
+        <h1 className="login-card-title" tabIndex={-1} ref={headingRef}>Your password is set</h1>
         <div className="login-card-sub">
           You can now sign in with your email and your new password.
         </div>
@@ -150,7 +154,7 @@ export default function SetPasswordForm() {
   if (stage === 'invalid') {
     return (
       <div className="login-card-body">
-        <div className="login-card-title" tabIndex={-1} ref={headingRef}>{LINK_INVALID}</div>
+        <h1 className="login-card-title" tabIndex={-1} ref={headingRef}>{LINK_INVALID}</h1>
         <div className="login-card-sub">
           Links work once and expire after 72 hours. We can email you a new one.
         </div>
@@ -181,8 +185,9 @@ export default function SetPasswordForm() {
 
   return (
     <div className="login-card-body">
-      <div className="login-card-title">Set your password</div>
-      <div className="login-card-sub">Choose a password you have not used anywhere else. A password manager can create one for you.</div>
+      {/* Never the hire's name: the page shows nothing about the person the link belongs to */}
+      <h1 className="login-card-title">Welcome to AEM</h1>
+      <p className="login-card-sub">Choose a password to protect your account. You&apos;ll use it with your email to sign in.</p>
 
       <form onSubmit={handleSubmit} noValidate>
         <div className="login-field">
@@ -195,7 +200,7 @@ export default function SetPasswordForm() {
               autoComplete="new-password" maxLength={PASSWORD_MAX * 2} spellCheck={false}
               value={password}
               onChange={e => { setPassword(e.target.value); setError('') }}
-              aria-describedby="sp-rules sp-strength"
+              aria-describedby="sp-strength sp-rules"
               aria-invalid={error ? true : undefined}
               required
             />
@@ -204,29 +209,7 @@ export default function SetPasswordForm() {
               aria-controls="sp-password" aria-pressed={showPassword}
               onClick={() => setShowPassword(v => !v)}
             >
-              {showPassword ? 'Hide' : 'Show'}<span className="sp-sr-only"> new password</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="login-field">
-          <label htmlFor="sp-confirm">Confirm password</label>
-          <div className="login-inp-wrap sp-inp-wrap">
-            <span className="login-inp-icon" aria-hidden="true">•••</span>
-            <input
-              type={showConfirm ? 'text' : 'password'} id="sp-confirm"
-              autoComplete="new-password" maxLength={PASSWORD_MAX * 2} spellCheck={false}
-              value={confirm}
-              onChange={e => { setConfirm(e.target.value); setError('') }}
-              aria-invalid={error ? true : undefined}
-              required
-            />
-            <button
-              type="button" className="sp-toggle"
-              aria-controls="sp-confirm" aria-pressed={showConfirm}
-              onClick={() => setShowConfirm(v => !v)}
-            >
-              {showConfirm ? 'Hide' : 'Show'}<span className="sp-sr-only"> confirm password</span>
+              {showPassword ? 'Hide' : 'Show'}<span className="ld-sr-only"> new password</span>
             </button>
           </div>
         </div>
@@ -239,13 +222,44 @@ export default function SetPasswordForm() {
         </div>
 
         <ul id="sp-rules" className="sp-rules" aria-label="Password rules">
-          {checklist.map(rule => (
+          {rules.map(rule => (
             <li key={rule.id} className={rule.ok ? 'ok' : ''}>
               <span className="sp-rule-mark" aria-hidden="true">{rule.ok ? '✓' : '•'}</span>
               <span>{rule.label}</span>
-              <span className="sp-sr-only">{rule.ok ? ' (done)' : ' (not yet)'}</span>
+              <span className="ld-sr-only">{rule.ok ? ' (done)' : ' (not yet)'}</span>
             </li>
           ))}
+        </ul>
+
+        <div className="login-field">
+          <label htmlFor="sp-confirm">Confirm password</label>
+          <div className="login-inp-wrap sp-inp-wrap">
+            <span className="login-inp-icon" aria-hidden="true">•••</span>
+            <input
+              type={showConfirm ? 'text' : 'password'} id="sp-confirm"
+              autoComplete="new-password" maxLength={PASSWORD_MAX * 2} spellCheck={false}
+              value={confirm}
+              onChange={e => { setConfirm(e.target.value); setError('') }}
+              aria-describedby="sp-match"
+              aria-invalid={error ? true : undefined}
+              required
+            />
+            <button
+              type="button" className="sp-toggle"
+              aria-controls="sp-confirm" aria-pressed={showConfirm}
+              onClick={() => setShowConfirm(v => !v)}
+            >
+              {showConfirm ? 'Hide' : 'Show'}<span className="ld-sr-only"> confirm password</span>
+            </button>
+          </div>
+        </div>
+
+        <ul id="sp-match" className="sp-rules" aria-label="Confirmation">
+          <li className={matches ? 'ok' : ''}>
+            <span className="sp-rule-mark" aria-hidden="true">{matches ? '✓' : '•'}</span>
+            <span>Matches the confirmation</span>
+            <span className="ld-sr-only">{matches ? ' (done)' : ' (not yet)'}</span>
+          </li>
         </ul>
 
         <div aria-live="assertive">
@@ -253,7 +267,7 @@ export default function SetPasswordForm() {
         </div>
 
         <button type="submit" className="login-btn" disabled={saving}>
-          <span className="login-btn-text">{saving ? 'Saving…' : 'Set my password'}</span>
+          <span className="login-btn-text">{saving ? 'Saving…' : 'Set password and continue'}</span>
           <span className="login-btn-arrow" aria-hidden="true">{saving ? '...' : '→'}</span>
         </button>
       </form>

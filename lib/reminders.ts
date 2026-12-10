@@ -306,10 +306,18 @@ export async function loadSnapshot(admin: Admin, opts: ScopeOptions = {}): Promi
   const teams: Snapshot['teams'] = {}
   for (const m of teamRows) if ((REGIONS as readonly string[]).includes(m.region)) (teams[m.region as Region] ??= []).push(m.id)
 
-  // Payroll queue: entered, not marked done
+  // Payroll queue: in the queue, READY now (HR-approved), no employee ID yet. A hire that is flagged or
+  // back with the hire or HR is not listed until HR approves it again. The cadence counts from the
+  // latest time it became ready: the first entry, or its latest "ready for payroll again" notice.
   const payrollRows = await all(async (a, b) => inScope(admin.from('profiles').select('id, entered_payroll_queue_at')
-    .not('entered_payroll_queue_at', 'is', null).is('payroll_completed_at', null), 'id').range(a, b))
-  const payroll = payrollRows.map(p => ({ hireId: p.id, at: torontoDate(p.entered_payroll_queue_at!) }))
+    .not('entered_payroll_queue_at', 'is', null).is('payroll_completed_at', null).eq('status', 'approved'), 'id').range(a, b))
+  const payrollIds = payrollRows.map(p => p.id)
+  const readyAgain = payrollIds.length ? await all(async (a, b) => admin.from('notification_keys').select('newhire_id, created_at')
+    .eq('template', 'hire_ready_again').in('newhire_id', payrollIds).range(a, b)) : []
+  const payroll = payrollRows.map(p => {
+    const latest = [p.entered_payroll_queue_at!, ...readyAgain.filter(n => n.newhire_id === p.id).map(n => n.created_at)].sort().pop()!
+    return { hireId: p.id, at: torontoDate(latest) }
+  })
   const { data: payrollAccounts, error: payError } = await admin.rpc('notify_active_accounts', { p_role: 'payroll', p_ids: null })
   if (payError) throw new Error(`payroll lookup failed (code ${payError.code})`)
 

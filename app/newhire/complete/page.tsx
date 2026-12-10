@@ -66,7 +66,7 @@ export default function CompletePage() {
       {/* ── NAV ── */}
       <nav className="complete-nav">
         <div className="complete-nav-left">
-          <Image src="/logo.png" alt="AEM" width={120} height={32} className="complete-nav-logo" />
+          <Image src="/logo.png" alt="AEM" width={925} height={356} className="complete-nav-logo" />
           <div className="complete-nav-div" />
           <span className="complete-nav-label">Employee Onboarding Portal</span>
         </div>

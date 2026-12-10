@@ -1,0 +1,38 @@
+/* New hire top bar: Sign out (components/newhire/NewhireSignOut.tsx). A quiet outlined button on
+   the white bar: navy text (about 11:1 on white), a navy border, a faint navy hover and a visible
+   focus outline. Tokens only. Always shows the words "Sign out", never an icon alone. */
+
+.nh-signout {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--s2);
+  min-height: 40px; padding: 0 var(--s4);
+  border: 1.5px solid var(--color-navy); border-radius: var(--r-md);
+  background: var(--color-surface); color: var(--color-navy);
+  font-family: var(--font-sans); font-size: 13px; font-weight: 600; white-space: nowrap;
+  cursor: pointer; flex-shrink: 0;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.nh-signout svg { width: 14px; height: 14px; flex-shrink: 0; }
+.nh-signout:hover { background: var(--color-navy-faint); color: var(--color-navy-dark); }
+.nh-signout:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; }
+
+/* Phones: 44px targets, and room for Sign out beside the user chip. The chip keeps its initials and
+   drops the name; the divider goes; the checklist's back button keeps its arrow (its label stays
+   for screen readers) */
+@media (max-width: 600px) {
+  .nh-signout { min-height: 44px; padding: 0 var(--s3); }
+  .welcome-nav .welcome-nav-name, .forms-nav .forms-nav-name { display: none; }
+  .welcome-nav .welcome-nav-user, .forms-nav .forms-nav-user { padding: 6px; }
+  .welcome-nav .welcome-nav-divider, .forms-nav .forms-nav-divider { display: none; }
+  .welcome-nav .welcome-nav-left, .forms-nav .forms-nav-left { gap: var(--s2); min-width: 0; }
+  .welcome-nav .welcome-nav-right, .forms-nav .forms-nav-right { gap: var(--s2); }
+  .forms-nav .forms-nav-back { min-height: 44px; min-width: 44px; white-space: nowrap; }
+}
+@media (max-width: 480px) {
+  .forms-nav-back-text { display: none; }
+  .forms-nav .forms-nav-back { padding: 0; }
+  .forms-nav .portal-name { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nh-signout { transition: none; }
+}

@@ -9,5 +9,13 @@ export function inPayrollQueue(p: { status: string | null; entered_payroll_queue
   return !!p && (p.status === 'approved' || !!p.entered_payroll_queue_at)
 }
 
+// Payroll can only flag (a form or a payroll document); approving is HR's. The payroll status and
+// documents routes refuse anything else with this message (403, nothing changed).
+export const PAYROLL_FLAG_ONLY = 'Payroll can flag but not approve. HR approves.'
+
+// Payroll reveals only the SIN and the banking numbers, through the emailed code
+// (payroll/hires/[id]/reveal/request and /verify)
+export const PAYROLL_REVEAL_GROUPS = ['banking', 'sin'] as const
+
 // PostgREST filter for the same rule (payroll list)
 export const PAYROLL_QUEUE_FILTER = 'status.eq.approved,entered_payroll_queue_at.not.is.null'

@@ -11,7 +11,7 @@ export const NOTIFICATION_TEMPLATES = [
   'onboarding_complete', 'pm_request_created', 'pm_request_done',
   'clearance_package_sent', 'clearance_package_returned', 'clearance_package_done',
   'vehicle_rob_task', 'vehicle_heather_task', 'vehicle_license_review', 'vehicle_insurance_task', 'vehicle_complete',
-  'item_flagged', 'hire_approved', 'hire_all_set', 'payroll_done', 'stakeholder_tasks_created',
+  'item_flagged', 'hire_approved', 'hire_ready_again', 'hire_all_set', 'payroll_done', 'stakeholder_tasks_created',
   'daily_reminder',
   'recognition_new_hire', 'recognition_questionnaire_submitted',
   // Phase 2 (Nov 23): missing notices
@@ -122,6 +122,9 @@ export const TEMPLATE_DEFS: Record<NotificationTemplate, TemplateDef> = {
   vehicle_complete:           { label: 'Company vehicle: all steps complete',          audience: ['hr'],              link: 'hr_hire_equipment' },
   item_flagged:               { label: 'Item sent back to the hire',                   audience: ['hire'],            link: 'newhire_forms' },
   hire_approved:              { label: 'Ready for payroll',                            audience: ['payroll'],         link: 'payroll_queue' },
+  // A hire already in the payroll queue left Ready (flagged, or back with the hire or HR) and HR approved
+  // it again: one email per return (lib/hire-status-server.ts)
+  hire_ready_again:           { label: 'Ready for payroll again',                      audience: ['payroll'],         link: 'payroll_queue' },
   hire_all_set:               { label: 'Hire told they are all set',                   audience: ['hire'],            link: 'newhire_welcome' },
   payroll_done:               { label: 'Payroll complete',                             audience: ['hr'],              link: 'hr_hire' },
   stakeholder_tasks_created:  { label: 'Stakeholder task assigned',                    audience: ['stakeholder'],     link: 'stakeholder_hire' },

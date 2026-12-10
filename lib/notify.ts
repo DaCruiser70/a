@@ -37,6 +37,7 @@ export const PAYLOAD_SCHEMAS = {
   vehicle_complete:           Empty,
   item_flagged:               z.strictObject({ section: z.enum(FLAG_SECTIONS) }),
   hire_approved:              Empty,
+  hire_ready_again:           Empty,
   hire_all_set:               Empty,
   payroll_done:               Empty,
   stakeholder_tasks_created:  z.strictObject({ assigneeId: z.uuid(), taskKeys: z.array(z.string().regex(/^[a-z0-9_]{1,40}$/)).min(1).max(20) }),

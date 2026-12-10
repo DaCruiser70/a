@@ -3,7 +3,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
 import { FormStatusBody, isUuid } from '@/lib/review-schemas'
 import { firstIssue, readJsonBody, BODY_TOO_LARGE, INVALID_REQUEST } from '@/lib/field-validation'
-import { inPayrollQueue } from '@/lib/payroll-access'
+import { inPayrollQueue, PAYROLL_FLAG_ONLY } from '@/lib/payroll-access'
 import { applyFormStatus } from '@/lib/form-status'
 
 export async function PATCH(
@@ -33,6 +33,9 @@ export async function PATCH(
   const { formId, status } = parsed.data
   const reason = parsed.data.reason ?? undefined
   if (formId === 'clearance') return NextResponse.json({ error: 'Unknown form.' }, { status: 400 })
+  // Payroll can only FLAG. HR approves everything before it reaches payroll, and approves again
+  // after a hire fixes something payroll flagged. Any other status is refused, nothing is changed.
+  if (status !== 'flagged') return NextResponse.json({ error: PAYROLL_FLAG_ONLY }, { status: 403 })
 
   const result = await applyFormStatus(admin, id, formId, status, reason, user.id, 'Payroll')
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.httpStatus })

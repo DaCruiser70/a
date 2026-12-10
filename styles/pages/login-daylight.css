@@ -1,7 +1,8 @@
 /* ══════════════════════════════════════════════
    AEM LOGIN — "Daylight Circuit"
    Scoped to .ld-page. The login-* classes inside the card are shared with LoginForm and
-   ForgotPasswordForm; set-password keeps its own look from login.css.
+   ForgotPasswordForm. /set-password uses the same page, header, glow and card as one centred
+   column (.ld-layout-single: no wires, rings or text column), plus set-password.css.
 
    Scale: every size is in rem (or em), and from 1000px wide the page makes rem gently fluid:
    15px at 1280, about 15.7px at 1440, 17.7px at 1920, 20px at most. Phones stay at 16px
@@ -580,6 +581,10 @@
   }
   .ld-foot { margin-top: 0; text-align: left; }
   .ld-ripple, .ld-wires { display: block; }
+
+  /* One centred card (/set-password): the same card width, no text column */
+  .ld-layout.ld-layout-single { grid-template-columns: min(var(--ld-card-w), 100%); justify-content: center; }
+  .ld-layout-single .ld-card-wrap { grid-column: 1; }
 }
 
 /* Short windows: tighter vertical spacing; the page scrolls rather than cutting anything off */

@@ -38,6 +38,15 @@ function errorAnchor(k: keyof PlanAnswers): string {
   return `plan-${k}`
 }
 
+const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const savedWhen = (iso: string) => new Date(iso).toLocaleString('en-CA', { dateStyle: 'medium', timeStyle: 'short' })
+
+const BackIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
+  </svg>
+)
+
 function ErrorText({ id, message }: { id: string; message?: string }) {
   if (!message) return null
   return (
@@ -117,9 +126,12 @@ export default function ManagerPlanPage() {
   const [errors, setErrors]   = useState<Errors>({})
   const [saving, setSaving]   = useState<'draft' | 'submit' | null>(null)
   const [saveError, setSaveError] = useState('')
-  const [notice, setNotice]   = useState('')
-  const summaryRef = useRef<HTMLDivElement>(null)
+  // The result of the last save, shown just above the action bar: what was done and when (no plan content)
+  const [result, setResult]   = useState<{ action: 'draft' | 'submit'; at: string } | null>(null)
+  const resultRef  = useRef<HTMLDivElement>(null)
   const otherRef   = useRef<HTMLInputElement>(null)
+  // Blocks a second click before the disabled state has rendered (the server has its own protections)
+  const savingRef  = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -140,7 +152,7 @@ export default function ManagerPlanPage() {
 
   function set<K extends keyof PlanAnswers>(field: K, value: PlanAnswers[K]) {
     setAnswers(a => ({ ...a, [field]: value }))
-    setNotice('')
+    setResult(null)
     if (errors[field]) setErrors(e => { const next = { ...e }; delete next[field]; return next })
   }
 
@@ -159,16 +171,35 @@ export default function ManagerPlanPage() {
     else requestAnimationFrame(() => otherRef.current?.focus())
   }
 
+  // After the banner has rendered: focus the first field with a problem (in page order) and bring it
+  // into view, or, when there is none, the banner itself
+  function focusFirstProblem(found: Errors) {
+    requestAnimationFrame(() => {
+      const targets = (Object.keys(found) as (keyof PlanAnswers)[])
+        .filter(k => found[k])
+        .map(k => document.getElementById(errorAnchor(k)))
+        .filter((el): el is HTMLElement => !!el)
+        .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+      const target = targets[0] ?? resultRef.current
+      if (!target) return
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' })
+    })
+  }
+
   async function save(action: 'draft' | 'submit') {
+    if (savingRef.current) return
     setSaveError('')
-    setNotice('')
+    setResult(null)
     const check = (action === 'submit' ? PlanSubmitSchema : PlanDraftSchema).safeParse(answers)
     if (!check.success) {
-      setErrors(fieldErrors(check.error))
-      requestAnimationFrame(() => summaryRef.current?.focus())
+      const found = fieldErrors(check.error)
+      setErrors(found)
+      focusFirstProblem(found)
       return
     }
     setErrors({})
+    savingRef.current = true
     setSaving(action)
     try {
       const res = await fetch(`/api/manager/hires/${hireId}/plan`, {
@@ -179,21 +210,21 @@ export default function ManagerPlanPage() {
       const data = await res.json().catch(() => ({}))
       if (res.status === 404) { setLoad('notfound'); return }
       if (!res.ok) {
-        if (data.fields) {
-          setErrors(data.fields)
-          requestAnimationFrame(() => summaryRef.current?.focus())
-        }
+        const found: Errors = data.fields ?? {}
+        if (data.fields) setErrors(found)
         setSaveError(data.error ?? 'Could not save the plan. Please try again.')
+        focusFirstProblem(found)
         return
       }
-      const wasSubmitted = meta?.status === 'submitted'
       setMeta(m => m ? { ...m, status: data.status, submitted_at: data.submitted_at ?? m.submitted_at, overdue: data.status === 'submitted' ? false : m.overdue } : m)
-      setNotice(action === 'draft' ? 'Draft saved. You can come back and finish it any time.'
-        : wasSubmitted ? 'Changes saved. HR will see the updated plan.'
-        : 'Plan submitted. HR has been notified. You can still update it.')
+      setResult({ action, at: new Date().toISOString() })
+      // The banner sits where they clicked; focus stays on the button they pressed
+      requestAnimationFrame(() => resultRef.current?.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }))
     } catch {
       setSaveError('Could not reach the server. Check your connection and try again.')
+      focusFirstProblem({})
     } finally {
+      savingRef.current = false
       setSaving(null)
     }
   }
@@ -208,10 +239,9 @@ export default function ManagerPlanPage() {
       <header className="form-page-header">
         <div className="form-page-header-orb" />
         <div className="form-page-header-inner">
-          <Link href="/manager/dashboard" className="form-page-back">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <polyline points="15 18 9 12 15 6"/>
-            </svg>
+          {/* Its own line above the pill and the title */}
+          <Link href="/manager/dashboard" className="plan-back plan-back-top">
+            <BackIcon />
             Back to my new hires
           </Link>
           <div className="form-page-step-tag">Onboarding plan</div>
@@ -265,30 +295,6 @@ export default function ManagerPlanPage() {
 
       {load === 'ready' && (
         <form className="form-page-body" noValidate onSubmit={e => { e.preventDefault(); save('submit') }}>
-
-          {errorList.length > 0 && (
-            <div className="plan-summary" role="alert" tabIndex={-1} ref={summaryRef}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
-              </svg>
-              <div>
-                <strong>{errorList.length === 1 ? 'One answer needs attention' : `${errorList.length} answers need attention`}</strong>
-                <ul>
-                  {errorList.map(k => (
-                    <li key={k}><a href={`#${errorAnchor(k)}`}>{FIELD_LABELS[k] ?? k}: {errors[k]}</a></li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          )}
-
-          {notice && (
-            <div className="plan-saved" role="status">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-              {notice}
-            </div>
-          )}
 
           {/* ── SAFETY TRAINING ── */}
           <SectionCard
@@ -454,27 +460,6 @@ export default function ManagerPlanPage() {
           <SectionCard
             tone="amber" title="Anything else" sub="Optional"
             icon={<svg viewBox="0 0 24 24" fill="none" stroke="#C8920A" strokeWidth="1.8" strokeLinecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>}
-            footer={
-              <div className="form-actions">
-                <div className="form-save-note">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
-                  </svg>
-                  {submitted ? 'Submitted plans can still be updated' : 'Drafts can be left incomplete'}
-                </div>
-                <div className="form-action-btns">
-                  {saveError && <div className="login-error" role="alert" style={{ margin: 0 }}>{saveError}</div>}
-                  {!submitted && (
-                    <button type="button" className="form-btn-secondary" disabled={!!saving} onClick={() => save('draft')}>
-                      {saving === 'draft' ? 'Saving…' : 'Save draft'}
-                    </button>
-                  )}
-                  <button type="submit" className="form-btn-primary" disabled={!!saving}>
-                    {saving === 'submit' ? 'Saving…' : submitted ? 'Save changes' : 'Submit plan →'}
-                  </button>
-                </div>
-              </div>
-            }
           >
             <TextAreaField
               field="anything_else" label="Anything else HR should know?" rows={3}
@@ -482,6 +467,78 @@ export default function ManagerPlanPage() {
               onChange={v => set('anything_else', v)}
             />
           </SectionCard>
+
+          {/* ── RESULT: right above the buttons the manager pressed ── */}
+          <div ref={resultRef} tabIndex={-1} className="plan-result-slot">
+            {(errorList.length > 0 || saveError) && (
+              <div className="plan-result error" role="alert">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                  <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+                </svg>
+                <div>
+                  <strong>
+                    {errorList.length === 0 ? 'The plan was not saved'
+                      : errorList.length === 1 ? 'One answer needs attention' : `${errorList.length} answers need attention`}
+                  </strong>
+                  {saveError && <p>{saveError}</p>}
+                  {errorList.length > 0 && (
+                    <ul>
+                      {errorList.map(k => (
+                        <li key={k}><a href={`#${errorAnchor(k)}`}>{FIELD_LABELS[k] ?? k}: {errors[k]}</a></li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+            {result && (
+              <div className="plan-result ok" role="status">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                <div>
+                  {result.action === 'submit' ? (
+                    <>
+                      <strong>Plan submitted</strong> <span className="plan-result-when">{savedWhen(result.at)}</span>
+                      {/* Submitted plans stay editable today ("Save changes") */}
+                      <p>You can still make changes and submit again.</p>
+                    </>
+                  ) : (
+                    <>
+                      <strong>Draft saved</strong> <span className="plan-result-when">{savedWhen(result.at)}</span>
+                      <p>You can come back and finish it any time.</p>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* ── ACTION BAR: back on the left, the save buttons on the right (Submit first on a phone) ── */}
+          <div className="plan-actionbar">
+            <div className="form-save-note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+              </svg>
+              {submitted ? 'Submitted plans can still be updated' : 'Drafts can be left incomplete'}
+            </div>
+            <div className="plan-actionbar-row">
+              <Link href="/manager/dashboard" className="form-btn-secondary plan-btn">
+                <BackIcon />
+                Back to my new hires
+              </Link>
+              <div className="plan-actionbar-save">
+                {!submitted && (
+                  <button type="button" className="form-btn-secondary plan-btn" disabled={!!saving} aria-disabled={!!saving} onClick={() => save('draft')}>
+                    {saving === 'draft' ? 'Saving…' : 'Save draft'}
+                  </button>
+                )}
+                <button type="submit" className="form-btn-primary plan-btn" disabled={!!saving} aria-busy={saving === 'submit'}>
+                  {saving === 'submit' && <span className="plan-spinner" aria-hidden="true" />}
+                  {saving === 'submit' ? (submitted ? 'Saving…' : 'Submitting…') : submitted ? 'Save changes' : 'Submit plan →'}
+                </button>
+              </div>
+            </div>
+          </div>
         </form>
       )}
     </div>

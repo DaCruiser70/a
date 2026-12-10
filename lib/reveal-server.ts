@@ -147,14 +147,18 @@ async function personalReveal(admin: Admin, hireId: string): Promise<{ date_of_b
 export async function auditReveal(
   admin: Admin, hireId: string, actorId: string, actorLabel: string,
   event: 'requested' | 'revealed' | 'wrong' | 'locked' | 'expired', group: RevealGroup, roleLabel?: string,
+  // false: the entry names only who and which field, never the hire (it is filed under the hire's id).
+  // Payroll uses this; HR and the clearance reviewer keep their wording.
+  options: { hireName?: boolean } = {},
 ): Promise<void> {
+  const withHire = options.hireName !== false
   const [{ data: actor }, { data: hire }] = await Promise.all([
     admin.from('profiles').select('full_name').eq('id', actorId).maybeSingle(),
-    admin.from('profiles').select('full_name').eq('id', hireId).maybeSingle(),
+    withHire ? admin.from('profiles').select('full_name').eq('id', hireId).maybeSingle() : Promise.resolve({ data: null }),
   ])
   const who  = `<strong>${esc(actor?.full_name ?? actorLabel)}</strong>${roleLabel ? ` (${esc(roleLabel)})` : ''}`
   const what = group === 'recognition' ? 'mailing addresses and birthdays' : group === 'sin' ? 'the SIN' : group === 'clearance' ? 'the clearance details' : group === 'personal' ? 'the personal details' : 'the banking numbers'
-  const of   = `<strong>${esc(hire?.full_name ?? 'this hire')}</strong>`
+  const of   = withHire ? `<strong>${esc(hire?.full_name ?? 'this hire')}</strong>` : 'this hire'
   const message = {
     requested: `${who} requested a reveal code for ${what} of ${of}`,
     revealed:  `${who} revealed ${what} of ${of}`,

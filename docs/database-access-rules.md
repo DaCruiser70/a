@@ -87,5 +87,21 @@ Short and strict. These hold for every table, function and bucket.
    who deleted (the hire's own rows are gone): the hire's id and counts only, no name or personal
    data. `delete_new_hire()`, `hire_leftovers()` and `orphan_hire_files()` are SECURITY DEFINER and
    executable by the service role only.
-13. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
+13. **Payroll views and flags; it never downloads or approves.** The payroll file routes
+   (`payroll/hires/[id]/void-cheque` and `payroll/hires/[id]/documents/[documentId]/view`) accept no
+   query at all (`lib/payroll-view.ts`): `?download=1` or anything else is refused (400) before any
+   lookup, and the only link issued is the 60-second inline kind (never an attachment), audited as
+   "Payroll viewed …" with the fixed document name (no file name). The payroll status route accepts
+   only `flagged` and the payroll documents route only `reject` (shown as "Flag"); anything else is
+   403 with nothing changed (`PAYROLL_FLAG_ONLY`). After a payroll flag the hire fixes the item, it
+   returns to HR's review, and only HR approves it. The payroll documents route also checks the
+   payroll queue like every other payroll route. The HR, clearance and Marley file routes, and the
+   shared link helpers, are unchanged. Payroll reveals the SIN and the banking numbers only with a
+   code emailed to its own address (`payroll/hires/[id]/reveal/request` and `/verify`, HR's code system:
+   6 digits, 5 minutes, single use, stored as an HMAC bound to the user, hire and field; the email names
+   the kind of record only). The audit entry names who and which field, never the hire, a code or a
+   value. Every change of a hire's overall status goes through `saveHireStatus()`
+   (`lib/hire-status-server.ts`): a hire already in the payroll queue that becomes Approved again sends
+   payroll one `hire_ready_again` per return (a conditional update, so a double click sends one).
+14. **Checks:** `scripts/test-lockdown.ts` (anon key cannot reach anything) and the verify queries at
    the end of `supabase/migrations/20261112_database_lockdown.sql`.

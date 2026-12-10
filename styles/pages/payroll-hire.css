@@ -1,0 +1,132 @@
+/* ══════════════════════════════════════════════
+   PAYROLL HIRE PAGE (app/payroll/newhire/[id])
+   Builds on hr-hire.css (cards, pills, buttons, skeletons: the HR hire page's language). Colours come
+   from the tokens in styles/globals.css and the payroll portal accent (portal-theme.css, set by
+   data-portal="payroll" on the page root). Everything is scoped to .pr.
+══════════════════════════════════════════════ */
+
+.pr { min-height: 100vh; }
+.pr .hh-card-title { color: var(--portal-accent); }
+.pr .hh-btn:not(.danger):not(.secondary) { background: var(--portal-accent); border-color: var(--portal-accent); }
+.pr .hh-btn:not(.danger):not(.secondary):hover { background: var(--portal-hover); border-color: var(--portal-hover); }
+.pr .hh-btn.secondary { color: var(--portal-accent); border-color: var(--portal-accent); }
+.pr .hh-btn.secondary:hover { background: var(--portal-soft); }
+.pr .hh-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+.pr .hh-btn { gap: var(--s2); }
+
+.pr-body {
+  width: 100%; max-width: var(--container-wide); margin: 0 auto;
+  padding: var(--s6) var(--gutter-fluid) var(--s12);
+}
+
+/* ── Summary header card ── */
+.pr-summary { padding: var(--s6); }
+.pr-summary-row { display: flex; align-items: center; gap: var(--s5); flex-wrap: wrap; }
+.pr-summary-main { flex: 1 1 260px; min-width: 0; }
+.pr-name {
+  font-family: var(--font-serif); font-size: 30px; font-weight: 700; line-height: 1.15;
+  color: var(--color-text); margin: 0; overflow-wrap: anywhere;
+}
+.pr-meta { margin-top: var(--s1); font-size: 15px; color: var(--color-text-3); }
+.pr-meta-sep { margin: 0 var(--s2); color: var(--color-text-4); }
+.pr-chips {
+  display: flex; flex-wrap: wrap; gap: var(--s2); list-style: none;
+  margin: var(--s5) 0 0; padding: var(--s4) 0 0; border-top: 1px solid var(--color-border-warm);
+}
+.pr-chip {
+  display: inline-flex; align-items: center; gap: var(--s2); padding: 4px var(--s3);
+  border-radius: var(--r-pill); border: 1px solid var(--color-border-md); background: var(--color-surface);
+  font-size: 13px; color: var(--color-text-2); white-space: nowrap;
+}
+.pr-chip-name { font-weight: 700; color: var(--color-text); }
+.pr-chip-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--color-text-4); }
+.pr-chip.green .pr-chip-dot { background: var(--color-green); }
+.pr-chip.red   .pr-chip-dot { background: var(--color-red); }
+.pr-chip.amber .pr-chip-dot { background: var(--color-gold); }
+
+/* ── Two columns on desktop, one on a phone ── */
+.pr-split {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  gap: var(--s6); align-items: start; margin-top: var(--s6);
+}
+.pr-col { min-width: 0; }
+
+/* ── Card head: icon chip, title and "Submitted …", then status and Flag ── */
+.pr-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.pr-head-text { flex: 1 1 180px; min-width: 0; }
+.pr-head-actions { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.pr-icon {
+  width: 36px; height: 36px; border-radius: var(--r-md); flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--portal-soft); color: var(--portal-accent);
+}
+.pr-icon svg { width: 18px; height: 18px; }
+
+/* ── Fields: a tidy grid, small uppercase labels above the values ── */
+.pr-fields {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--s4) var(--s6); margin: 0;
+}
+.pr-field { min-width: 0; margin: 0; }
+.pr-field.wide { grid-column: 1 / -1; }
+.pr-label {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase;
+  color: var(--color-text-3); margin-bottom: 2px;
+}
+.pr-value { font-size: 15px; color: var(--color-text); overflow-wrap: anywhere; margin: 0; }
+.pr-group {
+  margin: var(--s5) 0 var(--s3); padding-top: var(--s4); border-top: 1px solid var(--color-border-warm);
+  font-size: 12px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--color-text-3);
+}
+.pr-reveal { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.pr-reveal .hh-btn.small { min-height: 36px; }
+.pr-file-row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap;
+  margin-top: var(--s5); padding-top: var(--s4); border-top: 1px solid var(--color-border-warm);
+}
+.pr-file-text { display: flex; align-items: center; gap: var(--s2); font-size: 15px; color: var(--color-text); }
+.pr-file-text svg { width: 16px; height: 16px; color: var(--color-text-3); flex-shrink: 0; }
+.pr-file-text.muted { color: var(--color-text-3); }
+.pr .hh-flag-note { margin: 0 0 var(--s4); }
+.pr-doc-actions { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+
+/* ── Side column ── */
+.pr-signed { display: flex; align-items: center; gap: var(--s2); font-size: 15px; font-weight: 600; color: var(--color-green); }
+.pr-signed svg { width: 16px; height: 16px; }
+.pr-empid { font-family: monospace; font-size: 24px; font-weight: 700; color: var(--portal-accent); overflow-wrap: anywhere; }
+.pr-form { display: flex; flex-direction: column; gap: var(--s2); }
+.pr-form-row { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.pr-input {
+  flex: 1 1 160px; min-width: 0; min-height: 44px; padding: 0 var(--s3);
+  border-radius: var(--r-md); border: 1.5px solid var(--color-border-md); background: var(--color-surface);
+  font-family: monospace; font-size: 15px; color: var(--color-text);
+}
+.pr-input:focus-visible { outline: 3px solid var(--color-gold); outline-offset: 1px; border-color: var(--portal-accent); }
+.pr-input[aria-invalid="true"] { border-color: var(--color-red); }
+.pr-hint { font-size: 13px; color: var(--color-text-3); margin: 0; }
+.pr-error { font-size: 13px; font-weight: 600; color: var(--color-red); margin: 0; }
+
+/* ── Flag dialog ── */
+.pr-textarea { width: 100%; resize: vertical; }
+
+/* ── Toast (a live region) ── */
+.pr-toast {
+  position: fixed; bottom: var(--s6); left: 50%; transform: translateX(-50%); z-index: 2000;
+  max-width: calc(100% - 2 * var(--s4)); padding: var(--s3) var(--s5); border-radius: var(--r-md);
+  background: var(--color-text); color: var(--color-on-dark); font-size: 14px; font-weight: 500;
+  box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 900px) {
+  .pr-split { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .pr-body { padding-top: var(--s4); }
+  .pr-summary { padding: var(--s4); }
+  .pr-name { font-size: 24px; }
+  .pr .hh-avatar { width: 56px; height: 56px; font-size: 22px; }
+  .pr-fields { grid-template-columns: minmax(0, 1fr); }
+  .pr-head-actions { width: 100%; }
+  .pr-doc-actions, .pr-file-row .hh-btn { width: 100%; }
+  .pr-doc-actions > .hh-btn, .pr-form-row > .hh-btn { flex: 1 1 auto; }
+}

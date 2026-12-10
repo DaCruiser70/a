@@ -288,6 +288,12 @@ function noticeParts(template: NotificationTemplate, c: NoticeContext): NoticePa
       paragraphs: [`HR has approved every onboarding item for ${name}. They are now in the payroll queue.`],
       details: starts, button: 'Open the payroll queue',
     }
+    // Link only: no form content, no reason, no dates
+    case 'hire_ready_again': return {
+      subject: forName('Ready for payroll again'), heading: 'Ready for payroll again',
+      paragraphs: [`HR has approved ${name} again after a change. They are ready for payroll again.`],
+      details: [], button: 'Open the payroll queue',
+    }
     case 'hire_all_set': return {
       subject: 'You’re all set', heading: 'You’re all set',
       paragraphs: [hi, 'HR has approved all of your onboarding items. There is nothing more for you to do. We look forward to your first day.'],

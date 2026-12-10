@@ -8,6 +8,7 @@ import '../../../styles/pages/forms.css'
 import type { FormStatus } from '@/types'
 import { ONBOARDING_ITEMS, ONBOARDING_ITEM_TITLES, stepOf, type OnboardingItem } from '@/lib/form-order'
 import { PortalIdentity } from '@/components/ui/PortalName'
+import NewhireSignOut from '@/components/newhire/NewhireSignOut'
 import { GTKY_HREF, type GtkyState } from '@/lib/getting-to-know-you'
 
 // Each item's card. The ORDER and the step numbers come from the shared list (lib/form-order.ts),
@@ -81,11 +82,6 @@ export default function FormsPage() {
       .finally(() => setLoading(false))
   }, [])
 
-  async function handleSignOut() {
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
-    window.location.href = '/login'
-  }
-
   // A form counts as sent once saved (review, approved or flagged). Clearance is never counted.
   const total     = submission?.total ?? FORMS.length
   const doneCount = submission?.sent ?? 0
@@ -120,7 +116,7 @@ export default function FormsPage() {
       {/* ── NAV ── */}
       <nav className="forms-nav">
         <div className="forms-nav-left">
-          <Image src="/logo.png" alt="AEM" width={120} height={32} className="forms-nav-logo" />
+          <Image src="/logo.png" alt="AEM" width={925} height={356} className="forms-nav-logo" />
           <div className="forms-nav-divider" />
           <PortalIdentity role="newhire" tone="light" />
         </div>
@@ -128,8 +124,9 @@ export default function FormsPage() {
           <button
             className="forms-nav-back"
             onClick={() => router.push('/newhire/welcome')}
+            aria-label="Welcome page"
           >
-            ← Welcome page
+            <span aria-hidden="true">←</span><span className="forms-nav-back-text"> Welcome page</span>
           </button>
           <div className="forms-nav-user">
             <div className="forms-nav-avatar">
@@ -137,23 +134,7 @@ export default function FormsPage() {
             </div>
             <span className="forms-nav-name">{loading ? '' : userName}</span>
           </div>
-          <button
-            onClick={handleSignOut}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '5px',
-              padding: '5px 11px', borderRadius: '7px',
-              border: '1px solid rgba(0,0,0,0.12)',
-              background: 'transparent', color: '#888780',
-              cursor: 'pointer', fontSize: '12px', fontFamily: 'inherit', fontWeight: 500,
-            }}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ width: '13px', height: '13px' }}>
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-              <polyline points="16 17 21 12 16 7"/>
-              <line x1="21" y1="12" x2="9" y2="12"/>
-            </svg>
-            Sign out
-          </button>
+          <NewhireSignOut />
         </div>
       </nav>
 

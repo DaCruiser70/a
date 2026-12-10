@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createServiceClient } from '@/lib/supabase/server'
 import { requireRole } from '@/lib/roles'
-import { recomputeProfileStatus } from '@/lib/hire-status'
+import { recomputeProfileStatus } from '@/lib/hire-status-server'
 
 export async function DELETE(
   _request: Request,

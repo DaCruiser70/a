@@ -2,9 +2,8 @@
 
 import Image from 'next/image'
 import { useRouter } from 'next/navigation'
-import { useRef, useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import '../../../../styles/pages/form-pages.css'
-import { uploadThroughServer } from '@/lib/upload-client'
 import type { NewhireDocument } from '@/types'
 import { requiredDocumentSlots } from '@/lib/required-documents'
 import { computeDocumentsItem } from '@/lib/hire-status'
@@ -12,15 +11,14 @@ import Link from 'next/link'
 import { FORMS_HOME, COMPLETE_PAGE } from '@/lib/routes'
 import { stepLabel } from '@/lib/form-order'
 import { displayFileName } from '@/lib/field-limits'
+import {
+  DocCard, DocCardShell, DropZone, EMPTY_UPLOAD, RequirementBadge, StatusPill, UploadArea, uploadDocument,
+  type UploadState,
+} from '@/components/newhire/DocumentUpload'
+import { TaxFormGuide } from '@/components/newhire/TaxFormGuide'
 
 function getInitials(name: string) {
   return name.split(' ').filter(Boolean).map(n => n[0]).join('').toUpperCase().slice(0, 2)
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function isExpiringSoon(dateStr: string | null): boolean {
@@ -38,14 +36,6 @@ function getProvincialDesc(loc: string | null): string {
   return 'Provincial TD1 form for your province of residence'
 }
 
-type UploadState = {
-  file: File | null
-  dragging: boolean
-  uploading: boolean
-  error: string
-  expiryDate: string
-}
-
 type MultiForm = {
   open: boolean
   label: string
@@ -56,7 +46,6 @@ type MultiForm = {
   error: string
 }
 
-const EMPTY_UPLOAD: UploadState = { file: null, dragging: false, uploading: false, error: '', expiryDate: '' }
 const EMPTY_MULTI: MultiForm   = { open: false, label: '', expiry: '', file: null, dragging: false, uploading: false, error: '' }
 
 const SINGLE_DOC_TYPES = [
@@ -73,106 +62,9 @@ const CERT_TYPES = [
   'Aerial Work Platform', 'First Aid/CPR', 'H2S Alive', 'Other Safety Certification',
 ]
 
-function validateFile(f: File): string | null {
-  const allowed = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg']
-  if (!allowed.includes(f.type) && !f.name.match(/\.(pdf|jpg|jpeg|png)$/i)) {
-    return 'Unsupported file type. Please upload a PDF, JPG, or PNG.'
-  }
-  if (f.size > 10 * 1024 * 1024) return 'File is too large. Maximum size is 10 MB.'
-  return null
-}
-
-// ── Status badge ──────────────────────────────────────────────────────────────
-function StatusBadge({ status }: { status: string | undefined }) {
-  if (!status || status === 'pending') return (
-    <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 9px', borderRadius: '100px', background: 'rgba(136,135,128,0.1)', color: '#888780', border: '1px solid rgba(136,135,128,0.2)', whiteSpace: 'nowrap' }}>
-      Not Uploaded
-    </span>
-  )
-  if (status === 'review') return (
-    <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 9px', borderRadius: '100px', background: 'rgba(200,146,10,0.1)', color: '#C8920A', border: '1px solid rgba(200,146,10,0.25)', whiteSpace: 'nowrap' }}>
-      Pending Review
-    </span>
-  )
-  if (status === 'approved') return (
-    <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 9px', borderRadius: '100px', background: 'rgba(13,92,70,0.1)', color: '#0D5C46', border: '1px solid rgba(13,92,70,0.2)', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" style={{ width: 10, height: 10 }}><polyline points="20 6 9 17 4 12"/></svg>
-      Approved
-    </span>
-  )
-  return (
-    <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 9px', borderRadius: '100px', background: 'rgba(231,76,60,0.1)', color: '#E74C3C', border: '1px solid rgba(231,76,60,0.2)', whiteSpace: 'nowrap' }}>
-      Rejected
-    </span>
-  )
-}
-
-// ── Drop zone ─────────────────────────────────────────────────────────────────
-function DropZone({
-  state, onChange, inputId,
-}: {
-  state: { file: File | null; dragging: boolean; error: string }
-  onChange: (patch: Partial<UploadState | MultiForm>) => void
-  inputId: string
-}) {
-  const ref = useRef<HTMLInputElement>(null)
-
-  function pick(f: File) {
-    const err = validateFile(f)
-    if (err) { onChange({ error: err, file: null }); return }
-    onChange({ file: f, error: '' })
-  }
-
-  return (
-    <div>
-      {!state.file ? (
-        <div
-          className={`banking-upload-zone${state.dragging ? ' dragging' : ''}`}
-          onDragOver={e => { e.preventDefault(); onChange({ dragging: true }) }}
-          onDragLeave={() => onChange({ dragging: false })}
-          onDrop={e => { e.preventDefault(); onChange({ dragging: false }); const f = e.dataTransfer.files[0]; if (f) pick(f) }}
-          onClick={() => ref.current?.click()}
-          style={{ padding: '2rem 1.5rem' }}
-        >
-          <input id={inputId} ref={ref} type="file" accept=".pdf,.jpg,.jpeg,.png" style={{ display: 'none' }}
-            onChange={e => { const f = e.target.files?.[0]; if (f) pick(f); e.target.value = '' }} />
-          <div className="banking-upload-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-              <polyline points="17 8 12 3 7 8"/>
-              <line x1="12" y1="3" x2="12" y2="15"/>
-            </svg>
-          </div>
-          <div className="banking-upload-title">
-            Drag and drop your file here or <span>click to browse</span>
-          </div>
-          <div className="banking-upload-sub">Supports PDF, JPG, PNG up to 10 MB</div>
-        </div>
-      ) : (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 16px', background: '#F5F3EF', border: '1.5px solid #E2DED8', borderRadius: '12px' }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="#1B3A6B" strokeWidth="1.8" strokeLinecap="round" style={{ width: 20, height: 20, flexShrink: 0 }}>
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
-          </svg>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontWeight: 600, fontSize: '13px', color: '#1a2e25', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{displayFileName(state.file.name)}</div>
-            <div style={{ fontSize: '11px', color: '#888780' }}>{formatBytes(state.file.size)}</div>
-          </div>
-          <button onClick={() => onChange({ file: null, error: '' })} style={{ fontSize: '12px', fontWeight: 600, color: '#C0392B', background: 'none', border: 'none', cursor: 'pointer', padding: '4px 8px', borderRadius: '6px', fontFamily: 'var(--font-sans)', flexShrink: 0 }}>
-            Remove
-          </button>
-        </div>
-      )}
-      {state.error && (
-        <div style={{ fontSize: '12px', color: '#C0392B', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ width: 12, height: 12, flexShrink: 0 }}>
-            <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
-          </svg>
-          {state.error}
-        </div>
-      )}
-    </div>
-  )
-}
+// The stored labels of the two licence documents (unchanged: HR, payroll, clearance and Marley see them)
+const LICENCE_FRONT_LABEL = "Driver's License: front"
+const LICENCE_BACK_LABEL  = "Driver's License: back"
 
 // ── Section header ────────────────────────────────────────────────────────────
 function SectionHead({ title, icon }: { title: string; icon: React.ReactNode }) {
@@ -182,148 +74,6 @@ function SectionHead({ title, icon }: { title: string; icon: React.ReactNode }) 
         {icon}
       </div>
       <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: '17px', fontWeight: 600, color: '#1a2e25', margin: 0 }}>{title}</h3>
-    </div>
-  )
-}
-
-// ── Single document card ──────────────────────────────────────────────────────
-function DocCard({
-  docType, docLabel, description, required, oneOf, notNeeded, needsExpiry, extra, notice,
-  doc, uploadState, onUploadChange, onUpload,
-}: {
-  docType: string
-  docLabel: string
-  description: string
-  required: boolean
-  oneOf?: boolean       // one of two accepted documents (the ID): either satisfies the requirement
-  notNeeded?: boolean   // the other accepted document is already approved or waiting on HR
-  needsExpiry: boolean | 'optional'   // true: required; 'optional': shown, not required
-  extra?: React.ReactNode
-  notice?: string       // one line under the description (why this card is required, or not enough)
-  doc: NewhireDocument | undefined
-  uploadState: UploadState
-  onUploadChange: (patch: Partial<UploadState>) => void
-  onUpload: () => void
-}) {
-  const isApproved = doc?.form_status === 'approved'
-  const isRejected = doc?.form_status === 'rejected'
-  const isReview   = doc?.form_status === 'review'
-  const expiryRequired = needsExpiry === true
-  const canUpload = !!uploadState.file && !uploadState.uploading && (!expiryRequired || !!uploadState.expiryDate)
-
-  return (
-    <div className="form-section-card">
-      {/* Header */}
-      <div style={{ padding: '1.25rem 1.75rem', borderBottom: '1px solid rgba(0,0,0,0.06)', display: 'flex', alignItems: 'flex-start', gap: '12px', background: '#FAFAF8' }}>
-        <div className="form-section-icon navy">
-          <svg viewBox="0 0 24 24" fill="none" stroke="#1B3A6B" strokeWidth="1.8" strokeLinecap="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
-            <line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>
-          </svg>
-        </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '3px' }}>
-            <div className="form-section-heading">{docLabel}</div>
-            {oneOf
-              ? <span className="doc-req-badge">REQUIRED (ONE OF THE TWO)</span>
-              : required
-                ? <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '100px', background: 'rgba(200,146,10,0.1)', color: '#C8920A', border: '1px solid rgba(200,146,10,0.2)', letterSpacing: '0.04em' }}>REQUIRED</span>
-                : <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '100px', background: 'rgba(136,135,128,0.1)', color: '#888780', border: '1px solid rgba(136,135,128,0.15)', letterSpacing: '0.04em' }}>OPTIONAL</span>
-            }
-          </div>
-          <div className="form-section-heading-sub" style={{ lineHeight: 1.5 }}>{description}</div>
-          {notice && <div className="doc-card-notice" role="note">{notice}</div>}
-        </div>
-        {notNeeded && !doc
-          ? <span className="doc-not-needed">Not needed</span>
-          : <StatusBadge status={doc?.form_status} />}
-      </div>
-
-      {/* Body */}
-      <div style={{ padding: '1.5rem 1.75rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-
-        {/* Extra content (info boxes, checkboxes) */}
-        {extra}
-
-        {isApproved ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '1rem 1.25rem', background: 'rgba(13,92,70,0.05)', border: '1.5px solid rgba(13,92,70,0.2)', borderRadius: '12px' }}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="#0D5C46" strokeWidth="2.5" strokeLinecap="round" style={{ width: 20, height: 20, flexShrink: 0 }}>
-              <polyline points="20 6 9 17 4 12"/>
-            </svg>
-            <div>
-              <div style={{ fontWeight: 600, fontSize: '13px', color: '#0D5C46' }}>Document Approved</div>
-              <div style={{ fontSize: '12px', color: '#5F5E5A', marginTop: '2px' }}>
-                {displayFileName(doc?.file_name)} · {doc?.file_size ? formatBytes(doc.file_size) : ''}
-                {doc?.expiry_date && ` · Expires ${doc.expiry_date}`}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <>
-            {isRejected && doc?.flag_reason && (
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px 16px', background: 'rgba(231,76,60,0.06)', border: '1.5px solid rgba(231,76,60,0.25)', borderRadius: '12px' }}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="#E74C3C" strokeWidth="2" strokeLinecap="round" style={{ width: 16, height: 16, flexShrink: 0, marginTop: 1 }}>
-                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                  <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
-                </svg>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '12px', color: '#C0392B', marginBottom: '3px' }}>Document Rejected — Action Required</div>
-                  <div style={{ fontSize: '12px', color: '#7A1B12', lineHeight: 1.5 }}>{doc.flag_reason}</div>
-                </div>
-              </div>
-            )}
-
-            {isReview && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 14px', background: 'rgba(200,146,10,0.05)', border: '1px solid rgba(200,146,10,0.2)', borderRadius: '10px' }}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="#C8920A" strokeWidth="2" strokeLinecap="round" style={{ width: 15, height: 15, flexShrink: 0 }}>
-                  <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
-                </svg>
-                <div style={{ fontSize: '12px', color: '#856211' }}>
-                  <strong>{displayFileName(doc.file_name)}</strong> · {doc.file_size ? formatBytes(doc.file_size) : ''} — pending HR review. You can replace this file if needed.
-                </div>
-              </div>
-            )}
-
-            {needsExpiry && (
-              <div className="form-field">
-                <label className="form-label" htmlFor={`exp-${docType}`}>
-                  Expiry Date {expiryRequired ? <span className="form-label-required">*</span> : <span className="form-label-optional">(optional)</span>}
-                </label>
-                <input
-                  id={`exp-${docType}`}
-                  type="date"
-                  className="form-input"
-                  value={uploadState.expiryDate}
-                  onChange={e => onUploadChange({ expiryDate: e.target.value })}
-                  style={{ maxWidth: '220px' }}
-                />
-              </div>
-            )}
-
-            <DropZone
-              state={uploadState}
-              onChange={onUploadChange}
-              inputId={`file-${docType}`}
-            />
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
-              <button
-                className="form-btn-primary"
-                disabled={!canUpload}
-                onClick={onUpload}
-                style={{ opacity: canUpload ? 1 : 0.45, cursor: canUpload ? 'pointer' : 'not-allowed', fontSize: '12px', padding: '9px 20px' }}
-              >
-                {uploadState.uploading ? 'Uploading…' : 'Upload Document'}
-                {!uploadState.uploading && (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ width: 13, height: 13 }}>
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
-                  </svg>
-                )}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
     </div>
   )
 }
@@ -394,26 +144,8 @@ export default function DocumentsPage() {
     if (!state?.file) return
     updateUpload(docType, { uploading: true, error: '' })
     try {
-      // A: the server issues a signed URL for a path it picks; B: the file goes to it
-      const uploaded = await uploadThroughServer('document', docType, state.file)
-
-      const res = await fetch('/api/forms/documents', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          document_type:  docType,
-          document_label: docLabel,
-          file_path:      uploaded.path,
-          upload_ticket:  uploaded.ticket,
-          file_name:      state.file.name,
-          expiry_date:    state.expiryDate || null,
-        }),
-      })
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error ?? 'Failed to save document')
-      }
-      const saved = await res.json().catch(() => ({}))
+      // A: the server issues a signed URL for a path it picks; B: the file goes to it; C: saved
+      const saved = await uploadDocument(docType, docLabel, state.file, state.expiryDate)
       // An upload never leaves this page. The server says whether every required item is now sent;
       // only then does the summary offer the "what happens next" page.
       setAllSent(saved.complete === true)
@@ -428,25 +160,7 @@ export default function DocumentsPage() {
     if (!formState.file || !formState.label) return
     setForm(f => ({ ...f, uploading: true, error: '' }))
     try {
-      const uploaded = await uploadThroughServer('document', docType, formState.file)
-
-      const res = await fetch('/api/forms/documents', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          document_type:  docType,
-          document_label: formState.label,
-          file_path:      uploaded.path,
-          upload_ticket:  uploaded.ticket,
-          file_name:      formState.file.name,
-          expiry_date:    formState.expiry || null,
-        }),
-      })
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error ?? 'Failed to save document')
-      }
-      const saved = await res.json().catch(() => ({}))
+      const saved = await uploadDocument(docType, formState.label, formState.file, formState.expiry)
       // An upload never leaves this page. The server says whether every required item is now sent;
       // only then does the summary offer the "what happens next" page.
       setAllSent(saved.complete === true)
@@ -481,6 +195,9 @@ export default function DocumentsPage() {
   const activeDoc    = (type: string) => shownStatus(type) === 'approved' || shownStatus(type) === 'review'
   // An existing single-file licence counts as the front; the hire is asked for the back
   const frontOnly    = !!getDoc('drivers_license') && !getDoc('drivers_license_back')
+  const backOnly     = !getDoc('drivers_license') && !!getDoc('drivers_license_back')
+  // The Alternative ID covers the ID and neither licence side was uploaded
+  const licenceNotNeeded = !companyVehicle && idCovered && !getDoc('drivers_license') && !getDoc('drivers_license_back')
 
   return (
     <div className="form-page">
@@ -488,7 +205,7 @@ export default function DocumentsPage() {
       {/* ── NAV ── */}
       <nav className="form-page-nav">
         <div className="form-page-nav-left">
-          <Image src="/logo.png" alt="AEM" width={120} height={32} className="form-page-nav-logo" />
+          <Image src="/logo.png" alt="AEM" width={925} height={356} className="form-page-nav-logo" />
           <div className="form-page-nav-div" />
           <span className="form-page-nav-label">Employee Onboarding Portal</span>
         </div>
@@ -540,6 +257,7 @@ export default function DocumentsPage() {
             description="Download the TD1 Federal form from the CRA website, complete it with your signature, and upload it here. This is required for payroll tax deductions."
             required={true}
             needsExpiry={false}
+            extra={getDoc('td1_federal')?.form_status !== 'approved' ? <TaxFormGuide docType="td1_federal" /> : undefined}
             doc={getDoc('td1_federal')}
             uploadState={uploadStates['td1_federal']}
             onUploadChange={p => updateUpload('td1_federal', p)}
@@ -552,6 +270,7 @@ export default function DocumentsPage() {
             description={`${getProvincialDesc(officeLocation)}. Complete and sign the form for your province of employment and upload it here. Required for payroll tax deductions.`}
             required={true}
             needsExpiry={false}
+            extra={getDoc('td1_provincial')?.form_status !== 'approved' ? <TaxFormGuide docType="td1_provincial" /> : undefined}
             doc={getDoc('td1_provincial')}
             uploadState={uploadStates['td1_provincial']}
             onUploadChange={p => updateUpload('td1_provincial', p)}
@@ -573,37 +292,48 @@ export default function DocumentsPage() {
               : <><strong>ID required:</strong> upload your Driver&apos;s License (<strong>front and back</strong>) <strong>or</strong> an Alternative ID (you only need one).</>}
           </div>
 
-          <DocCard
-            docType="drivers_license"
-            docLabel="Driver's License: front"
-            description="The front of your licence, with your photo. Required if you will be driving a company vehicle. Also accepted as primary ID for PSPC and RCMP security clearances."
-            required={companyVehicle}
-            oneOf={!companyVehicle}
-            notice={companyVehicle ? 'Required because you have been assigned a company vehicle. Upload both the front and the back.' : 'Upload both the front and the back of your licence.'}
-            notNeeded={!companyVehicle && idCovered && !activeDoc('drivers_license')}
-            needsExpiry={true}
-            doc={getDoc('drivers_license')}
-            uploadState={uploadStates['drivers_license']}
-            onUploadChange={p => updateUpload('drivers_license', p)}
-            onUpload={() => handleUpload('drivers_license', "Driver's License: front")}
-          />
-
-          <DocCard
-            docType="drivers_license_back"
-            docLabel="Driver's License: back"
-            description="The back of the same licence. Both sides are needed for your Driver's License to count."
-            required={companyVehicle}
-            oneOf={!companyVehicle}
-            notice={frontOnly
-              ? 'We have the front of your Driver’s License. Please upload the back as well.'
-              : companyVehicle ? 'Required because you have been assigned a company vehicle.' : undefined}
-            notNeeded={!companyVehicle && idCovered && !activeDoc('drivers_license_back')}
-            needsExpiry={false}
-            doc={getDoc('drivers_license_back')}
-            uploadState={uploadStates['drivers_license_back']}
-            onUploadChange={p => updateUpload('drivers_license_back', p)}
-            onUpload={() => handleUpload('drivers_license_back', "Driver's License: back")}
-          />
+          {/* Driver's License: ONE card, front and back side by side. Still two documents
+              (drivers_license and drivers_license_back), each with its own upload and approval. */}
+          <DocCardShell
+            title="Driver's License"
+            badge={<RequirementBadge text={companyVehicle ? 'REQUIRED' : 'REQUIRED (OR ALTERNATIVE ID)'} required />}
+            description="Both the front and the back are needed. Required if you will be driving a company vehicle. Also accepted as primary ID for PSPC and RCMP security clearances."
+            notice={companyVehicle ? 'Required because you have been assigned a company vehicle.' : undefined}
+            aside={licenceNotNeeded ? <span className="doc-not-needed">Not needed</span> : undefined}
+          >
+            {frontOnly && (
+              <div className="doc-card-notice doc-side-notice" role="note">
+                We have the front of your Driver’s License. Please upload the back as well.
+              </div>
+            )}
+            {backOnly && (
+              <div className="doc-card-notice doc-side-notice" role="note">
+                We have the back of your Driver’s License. Please upload the front as well.
+              </div>
+            )}
+            <div className="doc-sides">
+              {([
+                { type: 'drivers_license',      side: 'Front', label: LICENCE_FRONT_LABEL, expiry: true },
+                { type: 'drivers_license_back', side: 'Back',  label: LICENCE_BACK_LABEL,  expiry: false },
+              ] as const).map(s => (
+                <section key={s.type} className="doc-side" aria-labelledby={`side-${s.type}`}>
+                  <div className="doc-side-head">
+                    <h4 id={`side-${s.type}`} className="doc-side-title">{s.side}</h4>
+                    <StatusPill status={getDoc(s.type)?.form_status} />
+                  </div>
+                  <UploadArea
+                    docType={s.type}
+                    label={`Driver's License, ${s.side.toLowerCase()}`}
+                    doc={getDoc(s.type)}
+                    uploadState={uploadStates[s.type]}
+                    onUploadChange={p => updateUpload(s.type, p)}
+                    onUpload={() => handleUpload(s.type, s.label)}
+                    needsExpiry={s.expiry}
+                  />
+                </section>
+              ))}
+            </div>
+          </DocCardShell>
 
           <DocCard
             docType="alternative_id"
@@ -712,7 +442,7 @@ export default function DocumentsPage() {
                       {doc.expiry_date && <> · Expires {doc.expiry_date}{isExpiringSoon(doc.expiry_date) && <span style={{ color: '#C8920A', fontWeight: 700 }}> ⚠ Expiring soon</span>}</>}
                     </div>
                   </div>
-                  <StatusBadge status={doc.form_status} />
+                  <StatusPill status={doc.form_status} />
                   {doc.form_status !== 'approved' && (
                     <button
                       onClick={() => handleDeleteDoc(doc.id)}
@@ -741,7 +471,7 @@ export default function DocumentsPage() {
                       <input type="date" className="form-input" value={tradeForm.expiry} onChange={e => setTradeForm(f => ({ ...f, expiry: e.target.value }))} />
                     </div>
                   </div>
-                  <DropZone state={tradeForm} onChange={p => setTradeForm(f => ({ ...f, ...p }))} inputId="file-trade" />
+                  <DropZone state={tradeForm} onChange={p => setTradeForm(f => ({ ...f, ...p }))} inputId="file-trade" label="Trade license" />
                   {tradeForm.error && <div style={{ fontSize: '12px', color: '#C0392B', marginTop: '6px' }}>{tradeForm.error}</div>}
                   <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '1rem' }}>
                     <button className="form-btn-secondary" onClick={() => setTradeForm({ ...EMPTY_MULTI })}>Cancel</button>
@@ -800,7 +530,7 @@ export default function DocumentsPage() {
                       {doc.expiry_date && <> · Expires {doc.expiry_date}{isExpiringSoon(doc.expiry_date) && <span style={{ color: '#C8920A', fontWeight: 700 }}> ⚠ Expiring soon</span>}</>}
                     </div>
                   </div>
-                  <StatusBadge status={doc.form_status} />
+                  <StatusPill status={doc.form_status} />
                   {doc.form_status !== 'approved' && (
                     <button
                       onClick={() => handleDeleteDoc(doc.id)}
@@ -828,7 +558,7 @@ export default function DocumentsPage() {
                       <input type="date" className="form-input" value={certForm.expiry} onChange={e => setCertForm(f => ({ ...f, expiry: e.target.value }))} />
                     </div>
                   </div>
-                  <DropZone state={certForm} onChange={p => setCertForm(f => ({ ...f, ...p }))} inputId="file-cert" />
+                  <DropZone state={certForm} onChange={p => setCertForm(f => ({ ...f, ...p }))} inputId="file-cert" label="Safety certification" />
                   {certForm.error && <div style={{ fontSize: '12px', color: '#C0392B', marginTop: '6px' }}>{certForm.error}</div>}
                   <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '1rem' }}>
                     <button className="form-btn-secondary" onClick={() => setCertForm({ ...EMPTY_MULTI })}>Cancel</button>
@@ -893,10 +623,10 @@ export default function DocumentsPage() {
               <div className="form-section-heading-sub">{requiredCount} of {REQUIRED_TOTAL} required documents uploaded</div>
             </div>
             <div style={{ marginLeft: 'auto' }}>
-              {summaryStatus === 'rejected' && <StatusBadge status="rejected" />}
-              {summaryStatus === 'approved' && <StatusBadge status="approved" />}
-              {summaryStatus === 'review'   && <StatusBadge status="review" />}
-              {summaryStatus === 'pending'  && <StatusBadge status="pending" />}
+              {summaryStatus === 'rejected' && <StatusPill status="rejected" />}
+              {summaryStatus === 'approved' && <StatusPill status="approved" />}
+              {summaryStatus === 'review'   && <StatusPill status="review" />}
+              {summaryStatus === 'pending'  && <StatusPill status="pending" />}
             </div>
           </div>
           <div style={{ padding: '1.25rem 1.75rem', fontSize: '13px', color: '#5F5E5A', lineHeight: 1.6 }}>

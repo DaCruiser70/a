@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { FormStatus, HireStatus, Database } from '@/types'
 import { computeHireStatus, loadHireStatusInputs } from './hire-status'
+import { saveHireStatus } from './hire-status-server'
 import { esc } from './safe-html'
 import { queueNotification, queueHireApproved } from './notify'
 import type { FlagSection } from './notification-templates'
@@ -41,24 +42,11 @@ export async function applyFormStatus(
   const computed = computeHireStatus(forms, docs, req)
   const overallStatus: HireStatus = computed.status
 
-  const now = new Date().toISOString()
-
-  await admin
-    .from('profiles')
-    .update({ status: overallStatus, progress: computed.progressPct, updated_at: now })
-    .eq('id', hireId)
-
-  // Set entered_payroll_queue_at on first transition to approved (idempotent). The call that sets
-  // it queues "ready for payroll" and the hire's "you're all set".
-  if (overallStatus === 'approved') {
-    const { data: queued } = await admin
-      .from('profiles')
-      .update({ entered_payroll_queue_at: now })
-      .eq('id', hireId)
-      .is('entered_payroll_queue_at', null)
-      .select('id')
-    if ((queued?.length ?? 0) > 0) await queueHireApproved(hireId)
-  }
+  // The one status write (lib/hire-status-server.ts): the first time Approved queues "ready for
+  // payroll" and the hire's "you're all set" (here); Approved again while in the payroll queue sends
+  // payroll one "ready for payroll again" (there).
+  const { enteredPayrollQueue } = await saveHireStatus(admin, hireId, overallStatus, computed.progressPct)
+  if (enteredPayrollQueue) await queueHireApproved(hireId)
 
   // Sent back: the hire is told which section needs a fix, never the note. One notice per flagged
   // submission (its submitted_at), so a second click or a re-flag of the same submission adds nothing.

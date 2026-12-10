@@ -10,6 +10,10 @@
 // Prints pass/fail lines and a count only. Exit code 1 on any failure. Temporary hires are removed.
 
 import { readFileSync, readdirSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { CRA_TD1_FORMS_URL } from '../lib/external-links'
+import { TaxFormGuide, TAX_FORM_GUIDES } from '../components/newhire/TaxFormGuide'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { buildUploadPath, parseIssuedPath, validSlot, allowedTypes, VOID_CHEQUE_BUCKET as UPLOAD_VOID_BUCKET } from '../lib/uploads'
@@ -1520,15 +1524,68 @@ function testLicenceSidesAndWorkPermit() {
     /side: z\.enum\(\['front', 'back'\]\)/.test(marley) && /license\.status !== 'approved'/.test(marley)
     && /getDocumentSignedUrl/.test(marley) && /Driver’s License \(\$\{side\}\)/.test(marley))
   const docsPage = readFileSync('app/newhire/forms/documents/page.tsx', 'utf8')
-  check('Documents page: two clearly labelled licence boxes and the work permit notice',
-    docsPage.includes('docLabel="Driver\'s License: front"') && docsPage.includes('docLabel="Driver\'s License: back"')
+  // One "Driver's License" card holding two clearly labelled sides, each still saved as its own document
+  check('Documents page: one licence card with front and back sides (two documents) and the work permit notice',
+    docsPage.includes('title="Driver\'s License"')
+    && docsPage.includes('LICENCE_FRONT_LABEL = "Driver\'s License: front"') && docsPage.includes('LICENCE_BACK_LABEL  = "Driver\'s License: back"')
+    && /type: 'drivers_license',\s+side: 'Front'/.test(docsPage) && /type: 'drivers_license_back', side: 'Back'/.test(docsPage)
     && docsPage.includes('Your SIN starts with 9, so we also need a copy of your work permit.') && /needsExpiry="optional"/.test(docsPage))
+  const sinPage = readFileSync('app/newhire/forms/sin/page.tsx', 'utf8')
   check('SIN page: the notice and a required work permit upload when the SIN starts with 9',
-    /Your SIN starts with 9, so we also need a copy of your work permit\./.test(readFileSync('app/newhire/forms/sin/page.tsx', 'utf8'))
-    && /<WorkPermitUpload \/>/.test(readFileSync('app/newhire/forms/sin/page.tsx', 'utf8')))
+    /Your SIN starts with 9, so we also need a copy of your work permit\./.test(sinPage)
+    && /\{showWorkPermit && <WorkPermitCard \/>\}/.test(sinPage) && /uploadDocument\('work_permit'/.test(sinPage))
+}
+
+// ── Documents page: where to get the two TD1 forms (a link to the CRA, tax form cards only) ──
+function testTaxFormLinks() {
+  const CRA = 'https://www.canada.ca/en/revenue-agency/services/forms-publications/td1-personal-tax-credits-returns.html'
+  check('TD1 links: one shared constant, exactly the CRA page, HTTPS, no query or fragment',
+    CRA_TD1_FORMS_URL === CRA && new URL(CRA_TD1_FORMS_URL).protocol === 'https:'
+    && new URL(CRA_TD1_FORMS_URL).search === '' && new URL(CRA_TD1_FORMS_URL).hash === '')
+
+  // Render the real component and read the link it produces
+  const linkOf = (html: string) => {
+    const a = html.match(/<a [^>]*>/)?.[0] ?? ''
+    const attr = (name: string) => a.match(new RegExp(`${name}="([^"]*)"`))?.[1]
+    return { href: attr('href'), target: attr('target'), rel: attr('rel'), cls: attr('class'), count: (html.match(/<a /g) ?? []).length }
+  }
+  const fed  = renderToStaticMarkup(createElement(TaxFormGuide, { docType: 'td1_federal' }))
+  const prov = renderToStaticMarkup(createElement(TaxFormGuide, { docType: 'td1_provincial' }))
+  for (const [name, html, label] of [['federal', fed, 'Get the federal TD1 form'], ['provincial', prov, 'Get your provincial TD1 form']] as const) {
+    const l = linkOf(html)
+    check(`TD1 links: the ${name} link goes to exactly the CRA page`, l.count === 1 && l.href === CRA)
+    check(`TD1 links: the ${name} link opens in a new tab with noopener noreferrer`, l.target === '_blank' && l.rel === 'noopener noreferrer')
+    check(`TD1 links: the ${name} link has its label, says it opens a new tab, and shows an icon`,
+      html.includes(`${label}<span class="form-sr-only"> (opens in a new tab)</span>`) && /<svg[^>]*aria-hidden="true"/.test(html))
+    check(`TD1 links: the ${name} link uses the quiet secondary button, not the primary`,
+      (l.cls ?? '').split(' ').includes('form-btn-secondary') && !(l.cls ?? '').includes('form-btn-primary'))
+  }
+  check('TD1 links: the federal instruction', fed.includes('Get the form from the Canada Revenue Agency, fill it in, save it as a PDF, then upload it below.'))
+  check('TD1 links: the provincial instruction names the three forms',
+    prov.includes('Get the form for the province you will work in (Ontario TD1ON, Nova Scotia TD1NS or New Brunswick TD1NB) from the Canada Revenue Agency, fill it in, save it as a PDF, then upload it below.'))
+  check('TD1 links: sentence case, no exclamation marks', !/!/.test(Object.values(TAX_FORM_GUIDES).map(g => g.text + g.link).join(' ')))
+
+  // Only on the two tax form cards: every other card on the page, the SIN page and the void cheque
+  // (banking page) have no guide and no CRA link
+  const docsPage = readFileSync('app/newhire/forms/documents/page.tsx', 'utf8')
+  const cards = docsPage.split(/<DocCard(?:Shell)?\b/).slice(1)
+  const cardOf = (marker: string) => cards.filter(c => c.includes(marker))
+  check('TD1 links: shown on the federal and provincial cards, above the drop box',
+    cardOf('docType="td1_federal"').length === 1 && cardOf('docType="td1_federal"')[0].includes('<TaxFormGuide docType="td1_federal" />')
+    && cardOf('docType="td1_provincial"').length === 1 && cardOf('docType="td1_provincial"')[0].includes('<TaxFormGuide docType="td1_provincial" />')
+    && (docsPage.match(/<TaxFormGuide /g) ?? []).length === 2)
+  const others = ['title="Driver\'s License"', 'docType="alternative_id"', 'docType="proof_of_insurance"', 'docType="cpic_background_check"', 'docType="work_permit"']
+  check('TD1 links: not shown on the licence, alternative ID, insurance, CPIC or work permit cards',
+    others.every(m => cardOf(m).length === 1 && !/TaxFormGuide|CRA_TD1|canada\.ca/.test(cardOf(m)[0])))
+  check('TD1 links: not on the SIN page (work permit), the banking page (void cheque) or the shared upload card',
+    ['app/newhire/forms/sin/page.tsx', 'app/newhire/forms/banking/page.tsx', 'components/newhire/DocumentUpload.tsx']
+      .every(f => !/TaxFormGuide|CRA_TD1|canada\.ca/.test(readFileSync(f, 'utf8'))))
+  check('TD1 links: the URL is written in one place only',
+    !readFileSync('components/newhire/TaxFormGuide.tsx', 'utf8').includes('canada.ca') && !docsPage.includes('canada.ca'))
 }
 
 async function main() {
+  testTaxFormLinks()
   testLicenceSidesAndWorkPermit()
   testCalendarDates()
   await testDocumentsCompletion()

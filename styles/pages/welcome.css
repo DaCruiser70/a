@@ -250,6 +250,7 @@
 .welcome-video-logo {
   position: absolute;
   width: 220px;
+  height: auto;   /* next/image: the other side follows the logo's own shape */
   opacity: 0.08;
   filter: brightness(0) invert(1);
 }

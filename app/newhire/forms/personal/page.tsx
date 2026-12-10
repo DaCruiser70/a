@@ -185,7 +185,7 @@ export default function PersonalInfoForm() {
 
       <nav className="form-page-nav">
         <div className="form-page-nav-left">
-          <Image src="/logo.png" alt="AEM" width={120} height={32} className="form-page-nav-logo" />
+          <Image src="/logo.png" alt="AEM" width={925} height={356} className="form-page-nav-logo" />
           <div className="form-page-nav-div" />
           <span className="form-page-nav-label">Employee Onboarding Portal</span>
         </div>

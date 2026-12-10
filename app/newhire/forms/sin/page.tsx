@@ -2,15 +2,77 @@
 
 import Image from 'next/image'
 import { useRouter } from 'next/navigation'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import '../../../../styles/pages/form-pages.css'
 import { FORMS_HOME, COMPLETE_PAGE } from '@/lib/routes'
 import { stepLabel } from '@/lib/form-order'
 import { INPUT_HINTS } from '@/lib/field-limits'
-import WorkPermitUpload from '@/components/newhire/WorkPermitUpload'
+import type { NewhireDocument } from '@/types'
+import {
+  DocCardShell, EMPTY_UPLOAD, RequirementBadge, StatusPill, UploadArea, uploadDocument, type UploadState,
+} from '@/components/newhire/DocumentUpload'
 
 function getInitials(name: string) {
   return name.split(' ').filter(Boolean).map(n => n[0]).join('').toUpperCase().slice(0, 2)
+}
+
+// The work permit (shown when the SIN starts with 9): the same card and upload as the Documents page
+// (components/newhire/DocumentUpload.tsx), saved as the 'work_permit' document through the same
+// server-issued signed upload. The same slot appears on the Documents page. The expiry is optional.
+function WorkPermitCard() {
+  const [doc, setDoc]       = useState<NewhireDocument | undefined>(undefined)
+  const [loaded, setLoaded] = useState(false)
+  const [upload, setUpload] = useState<UploadState>({ ...EMPTY_UPLOAD })
+  const [done, setDone]     = useState(false)
+
+  const load = useCallback(async () => {
+    const res = await fetch('/api/forms/documents', { cache: 'no-store' }).catch(() => null)
+    const data = res?.ok ? await res.json().catch(() => null) : null
+    setDoc((data?.documents as NewhireDocument[] | undefined)?.find(d => d.document_type === 'work_permit'))
+    setLoaded(true)
+  }, [])
+  useEffect(() => { load() }, [load])
+
+  async function send() {
+    if (!upload.file) return
+    setUpload(u => ({ ...u, uploading: true, error: '' }))
+    setDone(false)
+    try {
+      await uploadDocument('work_permit', 'Work Permit', upload.file, upload.expiryDate)
+      await load()
+      setUpload({ ...EMPTY_UPLOAD })
+      setDone(true)
+    } catch (e) {
+      setUpload(u => ({ ...u, uploading: false, error: e instanceof Error ? e.message : 'The work permit could not be saved. Please try again.' }))
+    }
+  }
+
+  return (
+    <DocCardShell
+      className="doc-card-nested"
+      title="Work permit"
+      badge={<RequirementBadge text="REQUIRED" required />}
+      description="Your SIN starts with 9, so we also need a copy of your work permit. You can upload it here or on the Documents page."
+      aside={loaded ? <StatusPill status={doc?.form_status} /> : undefined}
+    >
+      {!loaded ? (
+        <div className="doc-drop banking-upload-zone" aria-busy="true" aria-label="Loading your work permit" />
+      ) : (
+        <>
+          <UploadArea
+            docType="work_permit"
+            label="Work permit"
+            doc={doc}
+            uploadState={upload}
+            onUploadChange={p => { setDone(false); setUpload(u => ({ ...u, ...p })) }}
+            onUpload={send}
+            needsExpiry="optional"
+          />
+          {done && <p className="form-input-hint" role="status">Work permit uploaded. HR will review it.</p>}
+        </>
+      )}
+    </DocCardShell>
+  )
 }
 
 const FlaggedBanner = ({ reason, source }: { reason?: string | null; source?: string | null }) => (
@@ -120,7 +182,7 @@ export default function SINForm() {
 
       <nav className="form-page-nav">
         <div className="form-page-nav-left">
-          <Image src="/logo.png" alt="AEM" width={120} height={32} className="form-page-nav-logo" />
+          <Image src="/logo.png" alt="AEM" width={925} height={356} className="form-page-nav-logo" />
           <div className="form-page-nav-div" />
           <span className="form-page-nav-label">Employee Onboarding Portal</span>
         </div>
@@ -248,14 +310,7 @@ export default function SINForm() {
               )}
             </div>
 
-            {showWorkPermit && (
-              <>
-                <div className="doc-card-notice" role="note">
-                  Your SIN starts with 9, so we also need a copy of your work permit. Upload it here or on the Documents page; your documents are not complete until it is uploaded.
-                </div>
-                <WorkPermitUpload />
-              </>
-            )}
+            {showWorkPermit && <WorkPermitCard />}
 
           </div>
 

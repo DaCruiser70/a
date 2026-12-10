@@ -4,6 +4,8 @@ import { requireRole } from '@/lib/roles'
 import { inPayrollQueue } from '@/lib/payroll-access'
 import { formatPhone } from '@/lib/field-limits'
 import { decryptFields } from '@/lib/encrypt'
+import { isUuid } from '@/lib/review-schemas'
+import { computeDocumentsItem, documentRequirements } from '@/lib/hire-status'
 
 // Only these document types are visible in the payroll portal
 const PAYROLL_DOC_TYPES = new Set(['td1_federal', 'td1_provincial', 'direct_deposit'])
@@ -18,12 +20,13 @@ export async function GET(
   const admin = createServiceClient()
 
   const { id } = await params
+  if (!isUuid(id)) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const { data: profile } = await admin
     .from('profiles')
-    .select('id, full_name, preferred_name, position, start_date, status, entered_payroll_queue_at, employee_id, payroll_completed_at')
+    .select('id, full_name, preferred_name, position, start_date, region, status, entered_payroll_queue_at, employee_id, payroll_completed_at')
     .eq('id', id)
-    .single()
+    .maybeSingle()
 
   if (!profile) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   // Fully approved hires, plus any hire already in the payroll queue (lib/payroll-access.ts)
@@ -35,6 +38,7 @@ export async function GET(
     { data: sin },
     { data: policy },
     { data: allDocs },
+    req,
   ] = await Promise.all([
     admin.from('personal_info').select('*').eq('user_id', id).maybeSingle(),
     admin.from('banking_info').select('*').eq('user_id', id).maybeSingle(),
@@ -44,6 +48,7 @@ export async function GET(
       .select('id, document_type, document_label, file_name, form_status, flag_reason, uploaded_at')
       .eq('user_id', id)
       .order('uploaded_at', { ascending: true }),
+    documentRequirements(admin, id),
   ])
 
   const personal = personalRaw ? decryptFields(personalRaw) : null
@@ -53,6 +58,11 @@ export async function GET(
 
   // Filter documents to only payroll-relevant types
   const documents = (allDocs ?? []).filter(d => PAYROLL_DOC_TYPES.has(d.document_type))
+  // The Documents item as HR and the dashboards compute it: a status word only (no other document is
+  // listed or named to payroll)
+  const documentsStatus = computeDocumentsItem(
+    (allDocs ?? []).map(d => ({ document_type: d.document_type, form_status: d.form_status })), req,
+  ).status
 
   return NextResponse.json({
     detail: {
@@ -61,6 +71,7 @@ export async function GET(
       preferred_name:           profile.preferred_name ?? null,
       position:                 profile.position ?? null,
       start_date:               profile.start_date ?? null,
+      region:                   profile.region ?? null,
       status:                   profile.status,
       entered_payroll_queue_at: profile.entered_payroll_queue_at ?? null,
       employee_id:              profile.employee_id ?? null,
@@ -102,6 +113,8 @@ export async function GET(
       } : null,
 
       policy_signed:    !!policy,
+      policy_status:    policy?.form_status ?? null,
+      documents_status: documentsStatus,
       policy_signed_at: policy?.agreed_at ?? null,
 
       documents,

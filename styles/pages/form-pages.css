@@ -511,8 +511,98 @@ select.form-input {
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 
-/* SIN page: the work permit upload (SIN starting with 9). Stacks at every width. */
-.work-permit-upload { display: flex; flex-direction: column; gap: var(--s2); }
-.work-permit-upload input[type="file"] { padding: var(--s2); max-width: 100%; }
-.work-permit-upload input:focus-visible,
-.work-permit-upload button:focus-visible { outline: 2px solid var(--color-navy); outline-offset: 2px; }
+/* ── Document upload cards (components/newhire/DocumentUpload.tsx): the Documents page and the SIN
+   page's work permit share these. Tokens only. ── */
+.doc-card-head {
+  padding: var(--s5) var(--s7); border-bottom: 1px solid var(--color-border);
+  display: flex; align-items: flex-start; gap: var(--s3); background: var(--color-surface-2);
+}
+.doc-card-icon svg { stroke: var(--color-navy); }
+.doc-card-title-wrap { flex: 1; min-width: 0; }
+.doc-card-title-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin-bottom: 3px; }
+.doc-card-desc { line-height: 1.5; }
+.doc-card-body { padding: var(--s6) var(--s7); display: flex; flex-direction: column; gap: var(--s4); }
+.doc-opt-badge {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.04em; padding: 2px 7px; border-radius: var(--r-pill);
+  background: var(--color-grey-faint); color: var(--color-text-3); border: 1px solid var(--color-border-md);
+}
+/* A card inside another card (the SIN page) */
+.doc-card-nested { grid-column: 1 / -1; box-shadow: none; border-color: var(--color-border-md); }
+
+/* Status pill: a word and an icon, never colour alone */
+.doc-pill {
+  display: inline-flex; align-items: center; gap: var(--s1); white-space: nowrap;
+  font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: var(--r-pill); border: 1px solid;
+}
+.doc-pill svg { width: 11px; height: 11px; flex-shrink: 0; }
+.doc-pill.pending  { background: var(--color-grey-faint);  color: var(--color-text-3);   border-color: var(--color-border-md); }
+.doc-pill.review   { background: var(--color-gold-faint);  color: var(--color-gold-ink); border-color: var(--color-gold); }
+.doc-pill.approved { background: var(--color-green-faint); color: var(--color-green);    border-color: var(--color-green); }
+.doc-pill.rejected { background: var(--color-red-faint);   color: var(--color-red);      border-color: var(--color-red); }
+
+/* One document's upload area: stored file, expiry (above), drop zone, button bottom right */
+.doc-upload-area { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+.doc-drop { padding: var(--s8) var(--s6); }
+.doc-drop:focus-visible { outline: 2px solid var(--color-navy); outline-offset: 2px; }
+.doc-drop-error { margin-top: var(--s2); }
+.doc-expiry-input { max-width: 220px; }
+.doc-upload-actions { display: flex; justify-content: flex-end; }
+.doc-upload-btn { font-size: 12px; padding: 9px 20px; }
+.doc-upload-btn svg { width: 13px; height: 13px; }
+.doc-upload-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; box-shadow: none; }
+.doc-upload-btn:focus-visible,
+.doc-chosen .banking-remove-btn:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; }
+
+/* TD1 cards only: where to get the form, above the drop box (a quiet secondary link button) */
+.doc-guide {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--s3);
+  padding: var(--s4); border-radius: var(--r-lg); background: var(--color-navy-faint); border: 1px solid var(--color-border);
+}
+.doc-guide-text { margin: 0; font-size: 13px; line-height: 1.5; color: var(--color-text-2); }
+.doc-guide-link { gap: var(--s2); color: var(--color-navy); }
+.doc-guide-link svg { width: 13px; height: 13px; flex-shrink: 0; }
+.doc-guide-link:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; }
+
+.doc-chosen {
+  display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s4);
+  background: var(--color-bg-warm); border: 1.5px solid var(--color-border-warm); border-radius: var(--r-lg);
+}
+.doc-chosen > svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--color-navy); }
+.doc-chosen-text { flex: 1; min-width: 0; }
+.doc-chosen-name { font-weight: 600; font-size: 13px; color: var(--color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-chosen-size { font-size: 11px; color: var(--color-text-4); }
+
+/* What is stored: approved, waiting on HR, or sent back */
+.doc-stored {
+  display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s3) var(--s4);
+  border-radius: var(--r-lg); border: 1.5px solid; min-width: 0;
+}
+.doc-stored > svg { width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; }
+.doc-stored > div { min-width: 0; overflow-wrap: anywhere; }
+.doc-stored-title { font-weight: 700; font-size: 13px; }
+.doc-stored-meta { font-size: 12px; color: var(--color-text-3); margin-top: 2px; line-height: 1.5; }
+.doc-stored.approved { background: var(--color-green-faint); border-color: var(--color-green); color: var(--color-green); }
+.doc-stored.review   { background: var(--color-gold-faint);  border-color: var(--color-gold);  color: var(--color-gold-ink); }
+.doc-stored.rejected { background: var(--color-red-faint);   border-color: var(--color-red);   color: var(--color-red); }
+
+/* Driver's License: one card, front and back side by side (stacked on a phone) */
+.doc-sides { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s5); }
+.doc-side {
+  display: flex; flex-direction: column; gap: var(--s3); min-width: 0;
+  padding: var(--s4); border: 1px solid var(--color-border); border-radius: var(--r-lg); background: var(--color-surface);
+}
+.doc-side-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); flex-wrap: wrap; }
+.doc-side-title { font-size: 14px; font-weight: 700; color: var(--color-text); margin: 0; }
+.doc-side .doc-drop { padding: var(--s6) var(--s4); }
+.doc-side-notice { margin-top: 0; }
+
+@media (max-width: 700px) {
+  .doc-sides { grid-template-columns: 1fr; }
+  .doc-card-head { padding: var(--s4); flex-wrap: wrap; }
+  .doc-card-body { padding: var(--s4); }
+}
+@media (max-width: 480px) {
+  .doc-upload-btn { width: 100%; justify-content: center; }
+  .doc-guide-link { width: 100%; justify-content: center; }
+  .doc-expiry-input { max-width: 100%; }
+}

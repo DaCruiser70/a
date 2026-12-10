@@ -6,6 +6,7 @@ import { useState, useEffect, useRef } from 'react'
 import '../../../styles/pages/welcome.css'
 import { useMe } from '@/lib/use-me'
 import { PortalIdentity } from '@/components/ui/PortalName'
+import NewhireSignOut from '@/components/newhire/NewhireSignOut'
 import { FORMS_HOME } from '@/lib/routes'
 import ProgressRing from '@/components/welcome/ProgressRing'
 import WireJourney, { type FormStep } from '@/components/welcome/WireJourney'
@@ -71,7 +72,7 @@ function WelcomeVideo() {
   if (state === 'unavailable' || !url) {
     return (
       <div className="welcome-video-frame">
-        <Image src="/logo.png" alt="AEM" width={220} height={88} className="welcome-video-logo" />
+        <Image src="/logo.png" alt="AEM" width={925} height={356} className="welcome-video-logo" />
         <div className="welcome-video-play-btn" style={{ cursor: 'default' }}>
           <svg viewBox="0 0 24 24" fill="currentColor">
             <polygon points="5 3 19 12 5 21 5 3"/>
@@ -136,10 +137,6 @@ export default function WelcomeView({ steps, doneCount, optionalSent }: { steps:
 
   const initials  = displayName ? getInitials(displayName) : '…'
 
-  async function handleSignOut() {
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {})
-    window.location.href = '/login'
-  }
   // Split name for hero: everything up to last word / last word
   const nameParts = displayName.trim().split(' ')
   const heroFirst = nameParts.length > 1 ? nameParts.slice(0, -1).join(' ') : displayName
@@ -151,7 +148,7 @@ export default function WelcomeView({ steps, doneCount, optionalSent }: { steps:
       {/* ── NAV ── */}
       <nav className="welcome-nav">
         <div className="welcome-nav-left">
-          <Image src="/logo.png" alt="Advanced Energy Management Ltd" width={120} height={32} className="welcome-nav-logo" />
+          <Image src="/logo.png" alt="Advanced Energy Management Ltd" width={925} height={356} className="welcome-nav-logo" />
           <div className="welcome-nav-divider" />
           <PortalIdentity role="newhire" tone="light" />
         </div>
@@ -163,24 +160,7 @@ export default function WelcomeView({ steps, doneCount, optionalSent }: { steps:
             <div className="welcome-nav-avatar">{initials}</div>
             {displayName && <span className="welcome-nav-name">{displayName}</span>}
           </div>
-          <button
-            onClick={handleSignOut}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '5px',
-              padding: '5px 11px', borderRadius: '7px',
-              border: '1px solid rgba(255,255,255,0.18)',
-              background: 'rgba(255,255,255,0.07)', color: 'rgba(255,255,255,0.6)',
-              cursor: 'pointer', fontSize: '12px', fontFamily: 'inherit', fontWeight: 500,
-              transition: 'background 0.15s',
-            }}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ width: '13px', height: '13px' }}>
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
-              <polyline points="16 17 21 12 16 7"/>
-              <line x1="21" y1="12" x2="9" y2="12"/>
-            </svg>
-            Sign out
-          </button>
+          <NewhireSignOut />
         </div>
       </nav>
 

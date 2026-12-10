@@ -1,20 +1,29 @@
 'use client'
 
 import { notFound } from 'next/navigation'
-import { useEffect, useState, use } from 'react'
+import { useCallback, useEffect, useRef, useState, use } from 'react'
+import '../../../../styles/components/portal-theme.css'
+import '../../../../styles/pages/hr-hire.css'
+import '../../../../styles/pages/payroll-hire.css'
 import PortalHeader from '@/components/ui/PortalHeader'
-import { FIELD_LIMITS } from '@/lib/field-limits'
+import Modal from '@/components/ui/Modal'
 import CharCount from '@/components/ui/CharCount'
+import { FIELD_LIMITS } from '@/lib/field-limits'
 import { timeAgo } from '@/lib/time-ago'
 import { formatCalendarDate } from '@/lib/calendar-date'
+import { torontoDate } from '@/lib/business-days'
 import { documentDisplayLabel } from '@/lib/required-documents'
+import { REVEAL_VISIBLE_SECONDS } from '@/lib/reveal'
+import RevealModal, { type RevealResult } from '@/components/hr/hire/RevealModal'
 
-const TEAL = '#0F4C4A'
-const TEAL_LIGHT = 'rgba(15,76,74,0.08)'
-const TEAL_BORDER = 'rgba(15,76,74,0.2)'
+// The payroll hire page. Payroll can VIEW (files open in the browser; nothing is downloaded), reveal
+// the banking numbers and the SIN (with a code emailed to their own address, as HR), FLAG a form or a payroll
+// document, and assign the employee ID. Approving is HR's: payroll never approves. Every read and
+// write goes through the payroll API routes; nothing here touches the database or storage.
 
 type FormStatus = 'pending' | 'review' | 'approved' | 'flagged'
 type DocStatus  = 'pending' | 'review' | 'approved' | 'rejected'
+type HireStatus = 'not-started' | 'in-progress' | 'needs-review' | 'approved' | 'flagged'
 
 // Encrypted-at-rest fields are null when server-side decryption fails
 type PersonalData = {
@@ -24,210 +33,156 @@ type PersonalData = {
   emergency_name: string | null; emergency_relationship: string; emergency_phone: string | null
   form_status: FormStatus; flag_reason: string | null; submitted_at: string | null
 }
-
 type BankingData = {
   bank_name: string; account_type: string; has_void_cheque: boolean
   has_numbers: boolean   // values are fetched on an explicit Reveal click, never with the page
   form_status: FormStatus; flag_reason: string | null; submitted_at: string | null
 }
-
-type SinData = {
-  has_sin: boolean; form_status: FormStatus; flag_reason: string | null; submitted_at: string | null
-}
-
+type SinData = { has_sin: boolean; form_status: FormStatus; flag_reason: string | null; submitted_at: string | null }
 type DocumentData = {
-  id: string; document_type: string; document_label: string
-  file_name: string
+  id: string; document_type: string; document_label: string; file_name: string
   form_status: DocStatus; flag_reason: string | null; uploaded_at: string
 }
-
 type HireDetail = {
   id: string; full_name: string; preferred_name: string | null
-  position: string | null; start_date: string | null; status: string
+  position: string | null; start_date: string | null; region: string | null; status: HireStatus
   entered_payroll_queue_at: string | null
   employee_id: string | null; payroll_completed_at: string | null
   personal: PersonalData | null
   banking: BankingData | null
   sin: SinData | null
-  policy_signed: boolean; policy_signed_at: string | null
+  policy_signed: boolean; policy_signed_at: string | null; policy_status: FormStatus | null
+  documents_status: 'pending' | 'review' | 'approved' | 'flagged'
   documents: DocumentData[]
 }
 
-function StatusBadge({ status }: { status: FormStatus | DocStatus | string }) {
-  const map: Record<string, { label: string; color: string; bg: string; border: string }> = {
-    approved: { label: 'Approved',       color: '#0D5C46', bg: 'rgba(13,92,70,0.1)',    border: 'rgba(13,92,70,0.2)' },
-    flagged:  { label: 'Flagged',        color: '#C0392B', bg: 'rgba(192,57,43,0.1)',  border: 'rgba(192,57,43,0.2)' },
-    rejected: { label: 'Rejected',       color: '#C0392B', bg: 'rgba(192,57,43,0.1)',  border: 'rgba(192,57,43,0.2)' },
-    review:   { label: 'Under Review',   color: '#C8920A', bg: 'rgba(200,146,10,0.1)', border: 'rgba(200,146,10,0.25)' },
-    pending:  { label: 'Pending',        color: '#888780', bg: 'rgba(0,0,0,0.05)',      border: 'rgba(0,0,0,0.1)' },
-  }
-  const style = map[status] ?? map.pending
-  return (
-    <span style={{
-      fontSize: '11px', fontWeight: 700, padding: '3px 9px', borderRadius: '100px',
-      color: style.color, background: style.bg, border: `1px solid ${style.border}`,
-    }}>
-      {style.label}
-    </span>
-  )
+// One set of words for every status on the page (documents say "Flagged", never "Rejected")
+const ITEM: Record<string, { text: string; tone: 'green' | 'red' | 'amber' | 'grey' }> = {
+  approved: { text: 'Approved',      tone: 'green' },
+  review:   { text: 'In review',     tone: 'amber' },
+  flagged:  { text: 'Flagged',       tone: 'red' },
+  rejected: { text: 'Flagged',       tone: 'red' },
+  pending:  { text: 'Not submitted', tone: 'grey' },
+}
+const item = (s: string | null | undefined) => ITEM[s ?? 'pending'] ?? ITEM.pending
+
+function overall(h: HireDetail): { text: string; tone: 'green' | 'red' | 'amber' | 'grey' } {
+  if (h.employee_id)              return { text: 'Payroll complete',      tone: 'green' }
+  if (h.status === 'approved')    return { text: 'Ready for payroll',     tone: 'green' }
+  if (h.status === 'flagged')     return { text: 'Sent back to the hire', tone: 'red' }
+  if (h.status === 'needs-review') return { text: 'With HR for review',   tone: 'amber' }
+  return { text: 'Waiting on the hire', tone: 'grey' }
 }
 
-function SectionCard({ title, subtitle, children, action }: { title: string; subtitle?: string; children: React.ReactNode; action?: React.ReactNode }) {
-  return (
-    <div style={{
-      background: '#fff', borderRadius: '14px',
-      border: '1px solid rgba(0,0,0,0.07)',
-      boxShadow: '0 1px 4px rgba(0,0,0,0.05)',
-      marginBottom: '1.25rem', overflow: 'hidden',
-    }}>
-      <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '1rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.06)',
-      }}>
-        <div>
-          <div style={{ fontWeight: 700, fontSize: '14px', color: '#1A1916' }}>{title}</div>
-          {subtitle && <div style={{ fontSize: '11px', color: '#888780', marginTop: '1px' }}>{subtitle}</div>}
-        </div>
-        {action && <div>{action}</div>}
-      </div>
-      <div style={{ padding: '1.25rem' }}>{children}</div>
-    </div>
-  )
+const initials = (name: string) => name.split(' ').filter(Boolean).map(n => n[0]).join('').toUpperCase().slice(0, 2)
+const submitted = (at: string | null | undefined) => at ? `Submitted ${timeAgo(at)}` : 'Not submitted yet'
+const day = (at: string | null | undefined) => at ? formatCalendarDate(torontoDate(at), 'long') : ''
+
+const Pill = ({ status }: { status: string | null | undefined }) => {
+  const p = item(status)
+  return <span className={`hh-pill ${p.tone}`}>{p.text}</span>
 }
 
-function Field({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div style={{ marginBottom: '10px' }}>
-      <div style={{ fontSize: '11px', fontWeight: 600, color: '#888780', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '2px' }}>{label}</div>
-      <div style={{ fontSize: '14px', color: '#1A1916' }}>{value || '—'}</div>
-    </div>
-  )
+// ── Icons (decorative) ──
+const I = {
+  person: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>,
+  bank:   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M3 10h18M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18M12 3l9 5H3z"/></svg>,
+  id:     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h4"/></svg>,
+  doc:    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>,
+  pen:    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>,
+  badge:  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 7h6M8 12h8M8 16h5"/></svg>,
+  lock:   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>,
+  eye:    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>,
+  check:  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>,
 }
 
-function FlagModal({
-  formLabel, onConfirm, onCancel,
-}: { formLabel: string; onConfirm: (reason: string) => void; onCancel: () => void }) {
-  const [reason, setReason] = useState('')
-  return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.4)' }}>
-      <div style={{ background: '#fff', borderRadius: '16px', padding: '1.5rem', width: '100%', maxWidth: '460px', margin: '1rem', boxShadow: '0 20px 60px rgba(0,0,0,0.2)' }}>
-        <div style={{ fontWeight: 700, fontSize: '16px', color: '#1A1916', marginBottom: '8px' }}>Flag {formLabel}</div>
-        <div style={{ fontSize: '13px', color: '#888780', marginBottom: '16px' }}>Provide a reason so the employee knows what to correct.</div>
-        <textarea
-          value={reason}
-          onChange={e => setReason(e.target.value)}
-          maxLength={FIELD_LIMITS.note}
-          aria-describedby="pr-reason-count"
-          placeholder="Describe what needs to be corrected…"
-          rows={4}
-          style={{
-            width: '100%', borderRadius: '8px', border: '1px solid rgba(0,0,0,0.15)',
-            padding: '10px 12px', fontSize: '13px', fontFamily: 'inherit', resize: 'vertical',
-            outline: 'none', boxSizing: 'border-box',
-          }}
-        />
-        <CharCount id="pr-reason-count" value={reason} max={FIELD_LIMITS.note} />
-        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '12px' }}>
-          <button onClick={onCancel} style={{ padding: '8px 16px', borderRadius: '8px', border: '1px solid rgba(0,0,0,0.15)', background: '#fff', color: '#374151', cursor: 'pointer', fontSize: '13px', fontFamily: 'inherit', fontWeight: 500 }}>Cancel</button>
-          <button
-            onClick={() => reason.trim() && onConfirm(reason.trim())}
-            disabled={!reason.trim()}
-            style={{
-              padding: '8px 16px', borderRadius: '8px', border: 'none',
-              background: reason.trim() ? '#C0392B' : '#ccc', color: '#fff',
-              cursor: reason.trim() ? 'pointer' : 'default',
-              fontSize: '13px', fontFamily: 'inherit', fontWeight: 600,
-            }}
-          >
-            Flag
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function ApproveRejectButtons({
-  formId, hireId, currentStatus,
-  onApprove, onFlag, saving,
-}: {
-  formId: string; hireId: string; currentStatus: string
-  onApprove: () => void; onFlag: () => void; saving: boolean
+function Card({ icon, title, sub, actions, children, labelId }: {
+  icon: React.ReactNode; title: string; sub?: string; actions?: React.ReactNode; children: React.ReactNode; labelId: string
 }) {
   return (
-    <div style={{ display: 'flex', gap: '8px' }}>
-      {currentStatus !== 'approved' && (
-        <button
-          onClick={onApprove}
-          disabled={saving}
-          style={{
-            padding: '6px 14px', borderRadius: '8px', border: `1px solid ${TEAL}`,
-            background: TEAL, color: '#fff', cursor: saving ? 'default' : 'pointer',
-            fontSize: '12px', fontWeight: 600, fontFamily: 'inherit', opacity: saving ? 0.6 : 1,
-          }}
-        >
-          {saving ? 'Saving…' : 'Approve'}
-        </button>
-      )}
-      {currentStatus !== 'flagged' && (
-        <button
-          onClick={onFlag}
-          disabled={saving}
-          style={{
-            padding: '6px 14px', borderRadius: '8px', border: '1px solid rgba(192,57,43,0.4)',
-            background: 'rgba(192,57,43,0.06)', color: '#C0392B',
-            cursor: saving ? 'default' : 'pointer',
-            fontSize: '12px', fontWeight: 600, fontFamily: 'inherit', opacity: saving ? 0.6 : 1,
-          }}
-        >
-          Flag
-        </button>
-      )}
+    <section className="hh-card" aria-labelledby={labelId}>
+      <div className="hh-card-head pr-head">
+        <span className="pr-icon">{icon}</span>
+        <div className="pr-head-text">
+          <h2 id={labelId} className="hh-card-title">{title}</h2>
+          {sub && <div className="hh-card-sub">{sub}</div>}
+        </div>
+        {actions && <div className="pr-head-actions">{actions}</div>}
+      </div>
+      <div className="hh-card-body">{children}</div>
+    </section>
+  )
+}
+
+function Field({ label, value, wide }: { label: string; value: React.ReactNode; wide?: boolean }) {
+  return (
+    <div className={wide ? 'pr-field wide' : 'pr-field'}>
+      <dt className="pr-label">{label}</dt>
+      <dd className="pr-value">{value || '—'}</dd>
     </div>
   )
 }
 
-// Masked until Reveal is clicked. The value is fetched for this one hire at that moment
-// (POST /api/payroll/hires/[id]/reveal, audited); it is not part of the page data.
-function RevealField({ label, has, value, onReveal }: {
-  label: string
-  has: boolean
-  value: string | undefined
-  onReveal: () => Promise<boolean>
+// Masked until revealed. Reveal opens the emailed-code dialog (the same as HR's): the value is
+// decrypted only after the payroll user enters the code from their own email, for this one hire and
+// field, and stays on screen for 60 seconds or until Hide. It is never part of the page data.
+function RevealField({ label, has, value, onReveal, onHide }: {
+  label: string; has: boolean; value: string | undefined; onReveal: () => void; onHide: () => void
 }) {
-  const [revealed, setRevealed] = useState(false)
-  const [busy, setBusy]         = useState(false)
   if (!has) return <Field label={label} value="—" />
-
-  async function toggle() {
-    if (revealed) { setRevealed(false); return }
-    if (value === undefined) {
-      setBusy(true)
-      const ok = await onReveal()
-      setBusy(false)
-      if (!ok) return
-    }
-    setRevealed(true)
-  }
-
+  const shown = value !== undefined
   return (
-    <div style={{ marginBottom: '10px' }}>
-      <div style={{ fontSize: '11px', fontWeight: 600, color: '#888780', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '2px' }}>{label}</div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-        <div style={{ fontSize: '14px', color: '#1A1916', fontFamily: revealed ? 'monospace' : 'inherit' }}>
-          {revealed && value !== undefined ? value : '•••••••'}
-        </div>
-        <button
-          onClick={toggle}
-          disabled={busy}
-          style={{
-            fontSize: '11px', fontWeight: 600, color: TEAL, background: TEAL_LIGHT,
-            border: `1px solid ${TEAL_BORDER}`, borderRadius: '5px', padding: '2px 8px',
-            cursor: 'pointer', fontFamily: 'inherit',
-          }}
-        >
-          {busy ? 'Loading…' : revealed ? 'Hide' : 'Reveal'}
+    <div className="pr-field">
+      <dt className="pr-label">{label}</dt>
+      <dd className="pr-value pr-reveal">
+        <span className={shown ? 'hh-secret shown' : 'hh-secret'}>{shown ? value : '•••••••'}</span>
+        <button type="button" className="hh-btn secondary small" onClick={shown ? onHide : onReveal}
+          aria-label={`${shown ? 'Hide' : 'Reveal'} ${label}`}>
+          {I.lock}{shown ? 'Hide' : 'Reveal'}
         </button>
+      </dd>
+    </div>
+  )
+}
+
+function FlagButton({ onClick, busy }: { onClick: () => void; busy: boolean }) {
+  return <button type="button" className="hh-btn danger small" onClick={onClick} disabled={busy}>{busy ? 'Saving…' : 'Flag'}</button>
+}
+
+function FlagDialog({ label, onConfirm, onCancel }: { label: string; onConfirm: (reason: string) => Promise<boolean>; onCancel: () => void }) {
+  const [reason, setReason] = useState('')
+  const [busy, setBusy]     = useState(false)
+  const [error, setError]   = useState('')
+  async function confirm() {
+    const r = reason.trim()
+    if (!r) return
+    setBusy(true)
+    setError('')
+    const ok = await onConfirm(r)
+    if (!ok) { setBusy(false); setError('Could not save the flag. Please try again.') }
+  }
+  return (
+    <Modal title={`Flag ${label}`} description="Say what needs to be corrected. The hire is told which section to fix (never your note), and HR approves it again once it is fixed." onClose={onCancel} busy={busy}>
+      <label className="hh-label" htmlFor="pr-flag-reason">What needs to be corrected</label>
+      <textarea id="pr-flag-reason" className="hh-textarea pr-textarea" rows={4} value={reason} maxLength={FIELD_LIMITS.note}
+        aria-describedby="pr-flag-count" disabled={busy} onChange={e => setReason(e.target.value)} />
+      <CharCount id="pr-flag-count" value={reason} max={FIELD_LIMITS.note} />
+      {error && <div className="ui-modal-error" role="alert">{error}</div>}
+      <div className="ui-modal-actions">
+        <button type="button" className="ui-btn-cancel" onClick={onCancel} disabled={busy}>Cancel</button>
+        <button type="button" className="hh-btn danger" onClick={confirm} disabled={!reason.trim() || busy}>{busy ? 'Saving…' : 'Flag'}</button>
+      </div>
+    </Modal>
+  )
+}
+
+function Skeleton() {
+  return (
+    <div className="pr-body" aria-busy="true" aria-label="Loading the hire">
+      <div className="hh-card hh-skeleton-card"><div className="hh-skeleton" style={{ width: '40%' }} /><div className="hh-skeleton" style={{ width: '60%' }} /></div>
+      <div className="pr-split">
+        <div className="pr-col">{[0, 1, 2].map(i => <div key={i} className="hh-card hh-skeleton-card"><div className="hh-skeleton" /><div className="hh-skeleton" /><div className="hh-skeleton" style={{ width: '70%' }} /></div>)}</div>
+        <div className="pr-col">{[0, 1].map(i => <div key={i} className="hh-card hh-skeleton-card"><div className="hh-skeleton" /><div className="hh-skeleton" style={{ width: '50%' }} /></div>)}</div>
       </div>
     </div>
   )
@@ -237,617 +192,337 @@ export default function PayrollNewHireDetail({ params }: { params: Promise<{ id:
   const { id } = use(params)
 
   const [detail, setDetail]         = useState<HireDetail | null>(null)
-  const [loading, setLoading]       = useState(true)
-  const [notFoundFlag, setNotFound] = useState(false)
+  const [state, setState]           = useState<'loading' | 'ready' | 'notfound' | 'error'>('loading')
   const [saving, setSaving]         = useState<string | null>(null)
-  const [viewingDoc, setViewingDoc] = useState<string | null>(null)
-  const [flagTarget, setFlagTarget] = useState<{ formId: string; label: string } | null>(null)
+  const [opening, setOpening]       = useState<string | null>(null)
+  const [flagTarget, setFlagTarget] = useState<{ key: string; label: string } | null>(null)
   const [employeeIdInput, setEmployeeIdInput] = useState('')
-  const [assigningSaving, setAssigningSaving] = useState(false)
-  const [assignError, setAssignError]         = useState('')
-  const [toast, setToast]                     = useState('')
-  const [downloading, setDownloading]         = useState<string | null>(null)
+  const [assigning, setAssigning]   = useState(false)
+  const [assignError, setAssignError] = useState('')
+  const [toast, setToast]           = useState('')
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Revealed on request only (one hire, one group per click)
-  const [bankingNumbers, setBankingNumbers]   = useState<{ institution_number: string; transit_number: string; account_number: string } | null>(null)
-  const [sinValue, setSinValue]               = useState<string | null>(null)
+  const [bankingNumbers, setBankingNumbers] = useState<{ institution_number: string; transit_number: string; account_number: string } | null>(null)
+  const [sinValue, setSinValue]     = useState<string | null>(null)
+  // The emailed-code dialog, open for one field at a time
+  const [revealGroup, setRevealGroup] = useState<'banking' | 'sin' | null>(null)
 
   function showToast(msg: string) {
     setToast(msg)
-    setTimeout(() => setToast(''), 3500)
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(''), 4000)
   }
 
-  async function reveal(group: 'banking' | 'sin'): Promise<boolean> {
+  const load = useCallback(async () => {
     try {
-      const res = await fetch(`/api/payroll/hires/${id}/reveal`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ group }),
-        cache: 'no-store',
+      const r = await fetch(`/api/payroll/hires/${id}`, { cache: 'no-store' })
+      if (r.status === 404) { setState('notfound'); return }
+      if (!r.ok) { setState('error'); return }
+      const j = await r.json()
+      setDetail(j.detail)
+      setState('ready')
+    } catch {
+      setState('error')
+    }
+  }, [id])
+  useEffect(() => { load() }, [load])
+
+  // Revealed values are cleared after 60 seconds (as on HR's page), or at once by Hide
+  const hideTimers = useRef<Partial<Record<'banking' | 'sin', ReturnType<typeof setTimeout>>>>({})
+  function hide(group: 'banking' | 'sin') {
+    if (hideTimers.current[group]) clearTimeout(hideTimers.current[group])
+    if (group === 'banking') setBankingNumbers(null)
+    else setSinValue(null)
+  }
+  useEffect(() => {
+    const timers = hideTimers.current
+    return () => { Object.values(timers).forEach(t => t && clearTimeout(t)) }
+  }, [])
+  function onRevealed(result: RevealResult) {
+    if (result.group === 'banking') setBankingNumbers(result.values)
+    else if (result.group === 'sin') setSinValue(result.values)
+    else return
+    const group = result.group
+    if (hideTimers.current[group]) clearTimeout(hideTimers.current[group])
+    hideTimers.current[group] = setTimeout(() => hide(group), REVEAL_VISIBLE_SECONDS * 1000)
+    setRevealGroup(null)
+  }
+
+  // Flag a form (PATCH status 'flagged') or a payroll document (PATCH action 'reject', shown as Flag)
+  async function flag(key: string, reason: string): Promise<boolean> {
+    setSaving(key)
+    try {
+      const isDoc = key.startsWith('doc-')
+      const res = await fetch(isDoc ? `/api/payroll/hires/${id}/documents` : `/api/payroll/hires/${id}/status`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(isDoc ? { documentId: key.slice(4), action: 'reject', reason } : { formId: key, status: 'flagged', reason }),
       })
-      if (!res.ok) { showToast('Could not reveal this value'); return false }
-      const { values } = await res.json()
-      if (group === 'banking') setBankingNumbers({ institution_number: values.institution_number, transit_number: values.transit_number, account_number: values.account_number })
-      else setSinValue(values.sin)
+      if (!res.ok) return false
+      setFlagTarget(null)
+      showToast('Flagged. The hire has been told which section to fix.')
+      await load()
       return true
     } catch {
-      showToast('Could not reveal this value')
       return false
-    }
-  }
-
-  useEffect(() => {
-    fetch(`/api/payroll/hires/${id}`)
-      .then(r => {
-        if (r.status === 404) { setNotFound(true); return null }
-        return r.ok ? r.json() : null
-      })
-      .then(d => { if (d) setDetail(d.detail) })
-      .catch(() => {})
-      .finally(() => setLoading(false))
-  }, [id])
-
-  async function approveForm(formId: string) {
-    setSaving(formId)
-    const res = await fetch(`/api/payroll/hires/${id}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ formId, status: 'approved' }),
-    })
-    if (res.ok) {
-      const d = await fetch(`/api/payroll/hires/${id}`)
-      if (d.ok) { const j = await d.json(); setDetail(j.detail) }
-    }
-    setSaving(null)
-  }
-
-  async function flagForm(formId: string, reason: string) {
-    setSaving(formId)
-    setFlagTarget(null)
-    const res = await fetch(`/api/payroll/hires/${id}/status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ formId, status: 'flagged', reason }),
-    })
-    if (res.ok) {
-      const d = await fetch(`/api/payroll/hires/${id}`)
-      if (d.ok) { const j = await d.json(); setDetail(j.detail) }
-    }
-    setSaving(null)
-  }
-
-  async function approveDoc(documentId: string) {
-    setSaving(`doc-${documentId}`)
-    const res = await fetch(`/api/payroll/hires/${id}/documents`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ documentId, action: 'approve' }),
-    })
-    if (res.ok) {
-      const d = await fetch(`/api/payroll/hires/${id}`)
-      if (d.ok) { const j = await d.json(); setDetail(j.detail) }
-    }
-    setSaving(null)
-  }
-
-  async function rejectDoc(documentId: string, reason: string) {
-    setSaving(`doc-${documentId}`)
-    setFlagTarget(null)
-    const res = await fetch(`/api/payroll/hires/${id}/documents`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ documentId, action: 'reject', reason }),
-    })
-    if (res.ok) {
-      const d = await fetch(`/api/payroll/hires/${id}`)
-      if (d.ok) { const j = await d.json(); setDetail(j.detail) }
-    }
-    setSaving(null)
-  }
-
-  async function viewDoc(documentId: string) {
-    setViewingDoc(documentId)
-    try {
-      const res = await fetch(`/api/payroll/hires/${id}/documents/${documentId}/view`)
-      if (!res.ok) { showToast('Could not load document'); return }
-      const { url } = await res.json()
-      window.open(url, '_blank')
-    } catch {
-      showToast('Could not load document')
     } finally {
-      setViewingDoc(null)
+      setSaving(null)
     }
   }
 
-  // Fetches a 60-second attachment URL and starts the save in this tab
-  async function handleDownload(key: string, endpoint: string) {
-    setDownloading(key)
+  // VIEW ONLY: a short-lived link that opens in the browser (the server never issues a download link)
+  async function openFile(key: string, endpoint: string, what: string) {
+    setOpening(key)
     try {
-      const res = await fetch(endpoint)
-      if (!res.ok) { showToast('Download failed'); return }
+      const res = await fetch(endpoint, { cache: 'no-store' })
+      if (!res.ok) { showToast(`Could not open the ${what}. Please try again.`); return }
       const { url } = await res.json()
-      window.location.href = url
+      window.open(url, '_blank', 'noopener,noreferrer')
     } catch {
-      showToast('Download failed')
+      showToast(`Could not open the ${what}. Please try again.`)
     } finally {
-      setDownloading(null)
+      setOpening(null)
     }
   }
 
-  async function handleAssignEmployeeId() {
-    if (!employeeIdInput.trim()) return
+  async function assignEmployeeId() {
+    const value = employeeIdInput.trim()
+    if (!value) return
     setAssignError('')
-    setAssigningSaving(true)
-    const res = await fetch(`/api/payroll/hires/${id}/employee-id`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ employeeId: employeeIdInput.trim() }),
-    })
-    if (res.ok) {
-      const j = await res.json()
+    setAssigning(true)
+    try {
+      const res = await fetch(`/api/payroll/hires/${id}/employee-id`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ employeeId: value }),
+      })
+      const j = await res.json().catch(() => ({}))
+      if (!res.ok) { setAssignError(typeof j.error === 'string' ? j.error : 'Could not assign the employee ID. Please try again.'); return }
       setDetail(prev => prev ? { ...prev, employee_id: j.employeeId, payroll_completed_at: new Date().toISOString() } : prev)
       setEmployeeIdInput('')
-    } else {
-      const j = await res.json().catch(() => ({}))
-      setAssignError(j.error ?? 'Failed to assign employee ID')
+      showToast('Employee ID assigned. HR has been told payroll is done.')
+    } catch {
+      setAssignError('Could not reach the server. Please try again.')
+    } finally {
+      setAssigning(false)
     }
-    setAssigningSaving(false)
   }
 
-  if (loading) {
-    return (
-      <div style={{ minHeight: '100vh', background: '#F5F4F1', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'system-ui, sans-serif' }}>
-        <div style={{ color: '#888780', fontSize: '14px' }}>Loading…</div>
-      </div>
-    )
-  }
+  if (state === 'notfound') notFound()
 
-  if (notFoundFlag || !detail) {
-    notFound()
-  }
-
-  const hire = detail!
-  const displayNameFull = hire.preferred_name ? `${hire.preferred_name} (${hire.full_name})` : hire.full_name
-  const queueDays = hire.entered_payroll_queue_at
-    ? Math.max(0, Math.floor((Date.now() - new Date(hire.entered_payroll_queue_at).getTime()) / 86_400_000))
-    : null
+  const hire = detail
+  const name = hire ? (hire.preferred_name ? `${hire.preferred_name} (${hire.full_name})` : hire.full_name) : ''
+  const st = hire ? overall(hire) : null
+  const lastDocAt = hire?.documents.reduce<string | null>((m, d) => (!m || d.uploaded_at > m ? d.uploaded_at : m), null) ?? null
 
   return (
-    <div data-portal="payroll" style={{ minHeight: '100vh', background: '#F5F4F1', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
-
-      {toast && (
-        <div style={{
-          position: 'fixed', bottom: '1.5rem', left: '50%', transform: 'translateX(-50%)',
-          background: '#1A1916', color: '#fff', borderRadius: '10px',
-          padding: '10px 20px', fontSize: '13px', fontWeight: 500, zIndex: 2000,
-          boxShadow: '0 4px 16px rgba(0,0,0,0.2)',
-        }}>
-          {toast}
-        </div>
-      )}
-
-      {flagTarget && (
-        <FlagModal
-          formLabel={flagTarget.label}
-          onConfirm={reason => {
-            if (flagTarget.formId.startsWith('doc-')) {
-              rejectDoc(flagTarget.formId.replace('doc-', ''), reason)
-            } else {
-              flagForm(flagTarget.formId, reason)
-            }
-          }}
-          onCancel={() => setFlagTarget(null)}
-        />
-      )}
-
+    <div className="hh pr" data-portal="payroll">
       <PortalHeader portal="payroll" back={{ href: '/payroll/dashboard', label: 'Dashboard' }} />
 
-      {/* ── HERO ── */}
-      <div style={{
-        background: `linear-gradient(135deg, ${TEAL} 0%, #0a3332 100%)`,
-        padding: '2rem 1.5rem', position: 'relative', overflow: 'hidden',
-      }}>
-        <div style={{
-          position: 'absolute', top: '-40px', right: '-40px', width: '220px', height: '220px',
-          borderRadius: '50%', background: 'rgba(255,255,255,0.04)', pointerEvents: 'none',
-        }} />
-        <div style={{ maxWidth: '1100px', margin: '0 auto', position: 'relative' }}>
-          <div style={{ fontSize: '11px', fontWeight: 600, letterSpacing: '0.07em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.5)', marginBottom: '6px' }}>
-            Payroll Review
-          </div>
-          <h1 style={{ fontSize: '1.6rem', fontWeight: 700, color: '#fff', margin: '0 0 4px', letterSpacing: '-0.01em' }}>
-            {displayNameFull}
-          </h1>
-          <div style={{ fontSize: '14px', color: 'rgba(255,255,255,0.6)' }}>
-            {hire.position ?? 'Position not set'}
-            {hire.start_date && ` · Start: ${formatCalendarDate(hire.start_date, 'short')}`}
-            {queueDays !== null && ` · In queue ${queueDays === 0 ? 'today' : `${queueDays}d`}`}
-          </div>
-          {hire.employee_id && (
-            <div style={{ marginTop: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(255,255,255,0.12)', borderRadius: '8px', padding: '4px 12px' }}>
-              <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.7)', fontWeight: 500 }}>Employee ID:</span>
-              <span style={{ fontSize: '13px', color: '#fff', fontWeight: 700, fontFamily: 'monospace' }}>{hire.employee_id}</span>
-            </div>
-          )}
-        </div>
+      <div className="pr-toast-region" role="status" aria-live="polite">
+        {toast && <div className="pr-toast">{toast}</div>}
       </div>
 
-      {/* ── BODY ── */}
-      <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '1.5rem', display: 'grid', gridTemplateColumns: '1fr 340px', gap: '1.25rem' }}>
+      {flagTarget && (
+        <FlagDialog label={flagTarget.label} onConfirm={r => flag(flagTarget.key, r)} onCancel={() => setFlagTarget(null)} />
+      )}
 
-        {/* ── LEFT COLUMN ── */}
-        <div>
+      {revealGroup && (
+        <RevealModal hireId={id} group={revealGroup} endpoint={`/api/payroll/hires/${id}/reveal`}
+          onClose={() => setRevealGroup(null)} onRevealed={onRevealed} />
+      )}
 
-          {/* Personal Information */}
-          <SectionCard
-            title="Personal Information"
-            subtitle={`Submitted ${timeAgo(hire.personal?.submitted_at ?? null)}`}
-            action={hire.personal && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <StatusBadge status={hire.personal.form_status} />
-                <ApproveRejectButtons
-                  formId="personal" hireId={id}
-                  currentStatus={hire.personal.form_status}
-                  onApprove={() => approveForm('personal')}
-                  onFlag={() => setFlagTarget({ formId: 'personal', label: 'Personal Information' })}
-                  saving={saving === 'personal'}
-                />
+      {state === 'loading' && <Skeleton />}
+
+      {state === 'error' && (
+        <div className="pr-body">
+          <div className="hh-error" role="alert">
+            This hire could not be loaded.
+            <button type="button" className="hh-btn secondary small" onClick={() => { setState('loading'); load() }}>Try again</button>
+          </div>
+        </div>
+      )}
+
+      {state === 'ready' && hire && st && (
+        <main className="pr-body">
+
+          {/* ── Summary header card ── */}
+          <section className="hh-card pr-summary" aria-labelledby="pr-name">
+            <div className="pr-summary-row">
+              <div className="hh-avatar" aria-hidden="true">{initials(hire.full_name)}</div>
+              <div className="pr-summary-main">
+                <h1 id="pr-name" className="pr-name">{name}</h1>
+                <div className="pr-meta">
+                  {hire.position ?? 'Position not set'}
+                  {hire.start_date && <><span className="pr-meta-sep" aria-hidden="true">·</span>Starts {formatCalendarDate(hire.start_date, 'long')}</>}
+                  {hire.region && <><span className="pr-meta-sep" aria-hidden="true">·</span>{hire.region}</>}
+                </div>
               </div>
-            )}
-          >
-            {!hire.personal ? (
-              <div style={{ color: '#888780', fontSize: '13px' }}>Not submitted yet.</div>
-            ) : (
-              <>
-                {hire.personal.flag_reason && (
-                  <div style={{ background: 'rgba(231,76,60,0.08)', border: '1.5px solid rgba(231,76,60,0.3)', borderRadius: '10px', padding: '10px 14px', marginBottom: '14px', fontSize: '13px', color: '#7A1B12' }}>
-                    <strong>Flagged:</strong> {hire.personal.flag_reason}
-                  </div>
-                )}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 1.5rem' }}>
-                  <Field label="First Name"    value={hire.personal.first_name} />
-                  <Field label="Last Name"     value={hire.personal.last_name} />
-                  <Field label="Date of Birth" value={hire.personal.date_of_birth} />
-                  <Field label="Phone"         value={hire.personal.phone} />
-                  <Field label="Personal Email" value={hire.personal.personal_email} />
-                </div>
-                <div style={{ borderTop: '1px solid rgba(0,0,0,0.06)', marginTop: '10px', paddingTop: '10px' }}>
-                  <Field label="Address" value={[hire.personal.street, [hire.personal.city, hire.personal.province, hire.personal.postal_code].filter(Boolean).join(' ')].filter(Boolean).join(', ')} />
-                </div>
-                <div style={{ borderTop: '1px solid rgba(0,0,0,0.06)', marginTop: '10px', paddingTop: '10px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 600, color: '#888780', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Emergency Contact</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 1.5rem' }}>
-                    <Field label="Name"         value={hire.personal.emergency_name} />
+              <span className={`hh-pill ${st.tone}`}>{st.text}</span>
+            </div>
+            <ul className="pr-chips" aria-label="Onboarding items">
+              {([
+                ['Personal', hire.personal?.form_status],
+                ['Banking', hire.banking?.form_status],
+                ['SIN', hire.sin?.form_status],
+                ['Policy', hire.policy_status],
+                ['Documents', hire.documents_status],
+              ] as const).map(([label, s]) => (
+                <li key={label} className={`pr-chip ${item(s).tone}`}>
+                  <span className="pr-chip-dot" aria-hidden="true" />
+                  <span className="pr-chip-name">{label}</span>{item(s).text}
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <div className="pr-split">
+
+            {/* ── Main column ── */}
+            <div className="pr-col">
+
+              <Card icon={I.person} title="Personal information" labelId="pr-personal" sub={submitted(hire.personal?.submitted_at)}
+                actions={hire.personal && <>
+                  <Pill status={hire.personal.form_status} />
+                  {hire.personal.form_status !== 'flagged' && <FlagButton busy={saving === 'personal'} onClick={() => setFlagTarget({ key: 'personal', label: 'Personal information' })} />}
+                </>}>
+                {!hire.personal ? <p className="hh-muted">Not submitted yet.</p> : <>
+                  {hire.personal.flag_reason && <div className="hh-flag-note"><strong>Flagged:</strong> {hire.personal.flag_reason}</div>}
+                  <dl className="pr-fields">
+                    <Field label="First name" value={hire.personal.first_name} />
+                    <Field label="Last name" value={hire.personal.last_name} />
+                    <Field label="Date of birth" value={hire.personal.date_of_birth ? formatCalendarDate(hire.personal.date_of_birth, 'long') : null} />
+                    <Field label="Phone" value={hire.personal.phone} />
+                    <Field label="Personal email" value={hire.personal.personal_email} wide />
+                    <Field label="Address" wide value={[hire.personal.street, [hire.personal.city, hire.personal.province, hire.personal.postal_code].filter(Boolean).join(' ')].filter(Boolean).join(', ')} />
+                  </dl>
+                  <div className="pr-group">Emergency contact</div>
+                  <dl className="pr-fields">
+                    <Field label="Name" value={hire.personal.emergency_name} />
                     <Field label="Relationship" value={hire.personal.emergency_relationship} />
-                    <Field label="Phone"        value={hire.personal.emergency_phone} />
-                  </div>
-                </div>
-              </>
-            )}
-          </SectionCard>
+                    <Field label="Phone" value={hire.personal.emergency_phone} />
+                  </dl>
+                </>}
+              </Card>
 
-          {/* Banking & Direct Deposit */}
-          <SectionCard
-            title="Banking & Direct Deposit"
-            subtitle={`Submitted ${timeAgo(hire.banking?.submitted_at ?? null)}`}
-            action={hire.banking && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <StatusBadge status={hire.banking.form_status} />
-                <ApproveRejectButtons
-                  formId="banking" hireId={id}
-                  currentStatus={hire.banking.form_status}
-                  onApprove={() => approveForm('banking')}
-                  onFlag={() => setFlagTarget({ formId: 'banking', label: 'Banking Information' })}
-                  saving={saving === 'banking'}
-                />
-              </div>
-            )}
-          >
-            {!hire.banking ? (
-              <div style={{ color: '#888780', fontSize: '13px' }}>Not submitted yet.</div>
-            ) : (
-              <>
-                {hire.banking.flag_reason && (
-                  <div style={{ background: 'rgba(231,76,60,0.08)', border: '1.5px solid rgba(231,76,60,0.3)', borderRadius: '10px', padding: '10px 14px', marginBottom: '14px', fontSize: '13px', color: '#7A1B12' }}>
-                    <strong>Flagged:</strong> {hire.banking.flag_reason}
-                  </div>
-                )}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 1.5rem' }}>
-                  <Field label="Bank Name"    value={hire.banking.bank_name} />
-                  <Field label="Account Type" value={hire.banking.account_type} />
-                </div>
-                <div style={{ borderTop: '1px solid rgba(0,0,0,0.06)', marginTop: '10px', paddingTop: '10px' }}>
-                  <div style={{ fontSize: '12px', fontWeight: 600, color: '#888780', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Account Details</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 1.5rem' }}>
-                    <RevealField label="Institution #" has={hire.banking.has_numbers} value={bankingNumbers?.institution_number} onReveal={() => reveal('banking')} />
-                    <RevealField label="Transit #"     has={hire.banking.has_numbers} value={bankingNumbers?.transit_number}     onReveal={() => reveal('banking')} />
-                    <RevealField label="Account #"     has={hire.banking.has_numbers} value={bankingNumbers?.account_number}     onReveal={() => reveal('banking')} />
-                  </div>
-                </div>
-                <div style={{ borderTop: '1px solid rgba(0,0,0,0.06)', marginTop: '10px', paddingTop: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ width: 14, height: 14, color: '#888780' }}>
-                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>
-                      </svg>
-                      <span style={{ fontSize: '13px', color: hire.banking.has_void_cheque ? '#1A1916' : '#888780' }}>
-                        {hire.banking.has_void_cheque ? 'Void cheque on file' : 'No void cheque uploaded'}
-                      </span>
-                    </div>
+              <Card icon={I.bank} title="Banking and direct deposit" labelId="pr-banking" sub={submitted(hire.banking?.submitted_at)}
+                actions={hire.banking && <>
+                  <Pill status={hire.banking.form_status} />
+                  {hire.banking.form_status !== 'flagged' && <FlagButton busy={saving === 'banking'} onClick={() => setFlagTarget({ key: 'banking', label: 'Banking and direct deposit' })} />}
+                </>}>
+                {!hire.banking ? <p className="hh-muted">Not submitted yet.</p> : <>
+                  {hire.banking.flag_reason && <div className="hh-flag-note"><strong>Flagged:</strong> {hire.banking.flag_reason}</div>}
+                  <dl className="pr-fields">
+                    <Field label="Bank name" value={hire.banking.bank_name} />
+                    <Field label="Account type" value={hire.banking.account_type} />
+                  </dl>
+                  <div className="pr-group">Account details</div>
+                  <dl className="pr-fields">
+                    <RevealField label="Institution #" has={hire.banking.has_numbers} value={bankingNumbers?.institution_number} onReveal={() => setRevealGroup('banking')} onHide={() => hide('banking')} />
+                    <RevealField label="Transit #" has={hire.banking.has_numbers} value={bankingNumbers?.transit_number} onReveal={() => setRevealGroup('banking')} onHide={() => hide('banking')} />
+                    <RevealField label="Account #" has={hire.banking.has_numbers} value={bankingNumbers?.account_number} onReveal={() => setRevealGroup('banking')} onHide={() => hide('banking')} />
+                  </dl>
+                  <div className="pr-file-row">
+                    <span className={hire.banking.has_void_cheque ? 'pr-file-text' : 'pr-file-text muted'}>
+                      {I.doc}{hire.banking.has_void_cheque ? 'Void cheque on file' : 'No void cheque uploaded'}
+                    </span>
                     {hire.banking.has_void_cheque && (
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <button
-                          onClick={async () => {
-                            const r = await fetch(`/api/payroll/hires/${id}/void-cheque`)
-                            if (r.ok) { const { url } = await r.json(); window.open(url, '_blank') }
-                            else showToast('Could not load void cheque')
-                          }}
-                          style={{
-                            padding: '5px 12px', borderRadius: '7px',
-                            border: `1px solid ${TEAL_BORDER}`, background: TEAL_LIGHT,
-                            color: TEAL, cursor: 'pointer',
-                            fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                          }}
-                        >
-                          View Void Cheque
-                        </button>
-                        <button
-                          onClick={() => handleDownload('void-cheque', `/api/payroll/hires/${id}/void-cheque?download=1`)}
-                          disabled={downloading === 'void-cheque'}
-                          style={{
-                            padding: '5px 12px', borderRadius: '7px',
-                            border: `1px solid ${TEAL_BORDER}`, background: TEAL_LIGHT,
-                            color: TEAL, cursor: downloading === 'void-cheque' ? 'default' : 'pointer',
-                            fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                            opacity: downloading === 'void-cheque' ? 0.6 : 1,
-                          }}
-                        >
-                          {downloading === 'void-cheque' ? 'Downloading…' : 'Download'}
-                        </button>
-                      </div>
+                      <button type="button" className="hh-btn secondary small" disabled={opening === 'void-cheque'}
+                        onClick={() => openFile('void-cheque', `/api/payroll/hires/${id}/void-cheque`, 'void cheque')}>
+                        {I.eye}{opening === 'void-cheque' ? 'Opening…' : 'View'}
+                        <span className="hh-sr-only"> the void cheque (opens in a new tab)</span>
+                      </button>
                     )}
                   </div>
-                </div>
-              </>
-            )}
-          </SectionCard>
+                </>}
+              </Card>
 
-          {/* Social Insurance Number */}
-          <SectionCard
-            title="Social Insurance Number"
-            subtitle={`Submitted ${timeAgo(hire.sin?.submitted_at ?? null)}`}
-            action={hire.sin && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <StatusBadge status={hire.sin.form_status} />
-                <ApproveRejectButtons
-                  formId="sin" hireId={id}
-                  currentStatus={hire.sin.form_status}
-                  onApprove={() => approveForm('sin')}
-                  onFlag={() => setFlagTarget({ formId: 'sin', label: 'Social Insurance Number' })}
-                  saving={saving === 'sin'}
-                />
-              </div>
-            )}
-          >
-            {!hire.sin ? (
-              <div style={{ color: '#888780', fontSize: '13px' }}>Not submitted yet.</div>
-            ) : (
-              <>
-                {hire.sin.flag_reason && (
-                  <div style={{ background: 'rgba(231,76,60,0.08)', border: '1.5px solid rgba(231,76,60,0.3)', borderRadius: '10px', padding: '10px 14px', marginBottom: '14px', fontSize: '13px', color: '#7A1B12' }}>
-                    <strong>Flagged:</strong> {hire.sin.flag_reason}
+              <Card icon={I.id} title="Social Insurance Number" labelId="pr-sin" sub={submitted(hire.sin?.submitted_at)}
+                actions={hire.sin && <>
+                  <Pill status={hire.sin.form_status} />
+                  {hire.sin.form_status !== 'flagged' && <FlagButton busy={saving === 'sin'} onClick={() => setFlagTarget({ key: 'sin', label: 'Social Insurance Number' })} />}
+                </>}>
+                {!hire.sin ? <p className="hh-muted">Not submitted yet.</p> : <>
+                  {hire.sin.flag_reason && <div className="hh-flag-note"><strong>Flagged:</strong> {hire.sin.flag_reason}</div>}
+                  <dl className="pr-fields">
+                    <RevealField label="SIN" has={hire.sin.has_sin} value={sinValue ?? undefined} onReveal={() => setRevealGroup('sin')} onHide={() => hide('sin')} />
+                  </dl>
+                </>}
+              </Card>
+
+              <Card icon={I.doc} title="Tax and deposit documents" labelId="pr-docs"
+                sub={lastDocAt ? `Submitted ${timeAgo(lastDocAt)}` : 'Not submitted yet'}>
+                {hire.documents.length === 0 ? <p className="hh-muted">No documents uploaded yet.</p> : (
+                  <div>
+                    {hire.documents.map(doc => {
+                      const label = documentDisplayLabel(doc.document_type, doc.document_label)
+                      return (
+                        <div key={doc.id} className="hh-doc">
+                          <div className="hh-doc-text">
+                            <div className="hh-doc-name">{label}</div>
+                            <div className="hh-doc-meta">{doc.file_name} · Uploaded {day(doc.uploaded_at)}</div>
+                            {doc.flag_reason && <div className="hh-flag-note small"><strong>Flagged:</strong> {doc.flag_reason}</div>}
+                          </div>
+                          <div className="pr-doc-actions">
+                            <Pill status={doc.form_status} />
+                            <button type="button" className="hh-btn secondary small" disabled={opening === doc.id}
+                              onClick={() => openFile(doc.id, `/api/payroll/hires/${id}/documents/${doc.id}/view`, 'document')}>
+                              {I.eye}{opening === doc.id ? 'Opening…' : 'View'}
+                              <span className="hh-sr-only"> {label} (opens in a new tab)</span>
+                            </button>
+                            {doc.form_status !== 'rejected' && (
+                              <button type="button" className="hh-btn danger small" disabled={saving === `doc-${doc.id}`}
+                                onClick={() => setFlagTarget({ key: `doc-${doc.id}`, label })}>
+                                {saving === `doc-${doc.id}` ? 'Saving…' : 'Flag'}
+                                <span className="hh-sr-only"> {label}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
-                <RevealField label="SIN" has={hire.sin.has_sin} value={sinValue ?? undefined} onReveal={() => reveal('sin')} />
-              </>
-            )}
-          </SectionCard>
-
-          {/* Tax & Deposit Documents */}
-          <SectionCard title="Tax & Deposit Documents">
-            {hire.documents.length === 0 ? (
-              <div style={{ color: '#888780', fontSize: '13px' }}>No documents uploaded yet.</div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {hire.documents.map(doc => (
-                  <div key={doc.id} style={{
-                    border: '1px solid rgba(0,0,0,0.08)', borderRadius: '10px',
-                    padding: '12px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px',
-                  }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: '13px', fontWeight: 600, color: '#1A1916', marginBottom: '2px' }}>{documentDisplayLabel(doc.document_type, doc.document_label)}</div>
-                      <div style={{ fontSize: '12px', color: '#888780' }}>
-                        {doc.file_name} · Uploaded {new Date(doc.uploaded_at).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' })}
-                      </div>
-                      {doc.flag_reason && (
-                        <div style={{ fontSize: '12px', color: '#C0392B', marginTop: '4px' }}>
-                          <strong>Rejected:</strong> {doc.flag_reason}
-                        </div>
-                      )}
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                      <StatusBadge status={doc.form_status} />
-                      <button
-                        onClick={() => viewDoc(doc.id)}
-                        disabled={viewingDoc === doc.id}
-                        style={{
-                          padding: '5px 12px', borderRadius: '7px',
-                          border: `1px solid ${TEAL_BORDER}`, background: TEAL_LIGHT,
-                          color: TEAL, cursor: viewingDoc === doc.id ? 'default' : 'pointer',
-                          fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                          opacity: viewingDoc === doc.id ? 0.6 : 1,
-                        }}
-                      >
-                        {viewingDoc === doc.id ? 'Loading…' : 'View'}
-                      </button>
-                      <button
-                        onClick={() => handleDownload(doc.id, `/api/payroll/hires/${id}/documents/${doc.id}/view?download=1`)}
-                        disabled={downloading === doc.id}
-                        style={{
-                          padding: '5px 12px', borderRadius: '7px',
-                          border: `1px solid ${TEAL_BORDER}`, background: TEAL_LIGHT,
-                          color: TEAL, cursor: downloading === doc.id ? 'default' : 'pointer',
-                          fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                          opacity: downloading === doc.id ? 0.6 : 1,
-                        }}
-                      >
-                        {downloading === doc.id ? 'Downloading…' : 'Download'}
-                      </button>
-                      {doc.form_status !== 'approved' && (
-                        <button
-                          onClick={() => approveDoc(doc.id)}
-                          disabled={saving === `doc-${doc.id}`}
-                          style={{
-                            padding: '5px 12px', borderRadius: '7px', border: `1px solid ${TEAL}`,
-                            background: TEAL, color: '#fff', cursor: 'pointer',
-                            fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                            opacity: saving === `doc-${doc.id}` ? 0.6 : 1,
-                          }}
-                        >
-                          Approve
-                        </button>
-                      )}
-                      {doc.form_status !== 'rejected' && (
-                        <button
-                          onClick={() => setFlagTarget({ formId: `doc-${doc.id}`, label: documentDisplayLabel(doc.document_type, doc.document_label) })}
-                          disabled={saving === `doc-${doc.id}`}
-                          style={{
-                            padding: '5px 12px', borderRadius: '7px',
-                            border: '1px solid rgba(192,57,43,0.4)',
-                            background: 'rgba(192,57,43,0.06)', color: '#C0392B',
-                            cursor: 'pointer', fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                            opacity: saving === `doc-${doc.id}` ? 0.6 : 1,
-                          }}
-                        >
-                          Reject
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </SectionCard>
-
-        </div>
-
-        {/* ── RIGHT COLUMN ── */}
-        <div>
-
-          {/* Policy Acknowledgement */}
-          <div style={{
-            background: '#fff', borderRadius: '14px', border: '1px solid rgba(0,0,0,0.07)',
-            boxShadow: '0 1px 4px rgba(0,0,0,0.05)', marginBottom: '1.25rem', overflow: 'hidden',
-          }}>
-            <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
-              <div style={{ fontWeight: 700, fontSize: '14px', color: '#1A1916' }}>Policy Acknowledgement</div>
+              </Card>
             </div>
-            <div style={{ padding: '1.25rem' }}>
-              {hire.policy_signed ? (
-                <>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="#0D5C46" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ width: 16, height: 16 }}>
-                      <polyline points="20 6 9 17 4 12"/>
-                    </svg>
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: '#0D5C46' }}>Signed</span>
-                  </div>
-                  {hire.policy_signed_at && (
-                    <div style={{ fontSize: '12px', color: '#888780' }}>
-                      {new Date(hire.policy_signed_at).toLocaleDateString('en-CA', { month: 'long', day: 'numeric', year: 'numeric' })}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div style={{ fontSize: '13px', color: '#888780' }}>Not yet signed.</div>
-              )}
-            </div>
-          </div>
 
-          {/* Assign Employee ID */}
-          <div style={{
-            background: '#fff', borderRadius: '14px', border: `1px solid ${hire.employee_id ? 'rgba(13,92,70,0.2)' : TEAL_BORDER}`,
-            boxShadow: '0 1px 4px rgba(0,0,0,0.05)', overflow: 'hidden',
-          }}>
-            <div style={{
-              padding: '1rem 1.25rem', borderBottom: '1px solid rgba(0,0,0,0.06)',
-              background: hire.employee_id ? 'rgba(13,92,70,0.04)' : TEAL_LIGHT,
-            }}>
-              <div style={{ fontWeight: 700, fontSize: '14px', color: '#1A1916' }}>Employee ID</div>
-            </div>
-            <div style={{ padding: '1.25rem' }}>
-              {hire.employee_id ? (
-                <>
-                  <div style={{ fontSize: '22px', fontWeight: 700, fontFamily: 'monospace', color: TEAL, marginBottom: '4px' }}>
-                    {hire.employee_id}
-                  </div>
-                  <div style={{ fontSize: '12px', color: '#888780' }}>
-                    Assigned {hire.payroll_completed_at ? new Date(hire.payroll_completed_at).toLocaleDateString('en-CA', { month: 'short', day: 'numeric', year: 'numeric' }) : ''}
-                  </div>
-                  <div style={{ marginTop: '12px', borderTop: '1px solid rgba(0,0,0,0.06)', paddingTop: '12px' }}>
-                    <div style={{ fontSize: '12px', color: '#888780', marginBottom: '8px' }}>Reassign employee ID:</div>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <input
-                        value={employeeIdInput}
-                        maxLength={FIELD_LIMITS.employeeId}
-                        onChange={e => setEmployeeIdInput(e.target.value)}
-                        placeholder="New employee ID"
-                        style={{
-                          flex: 1, borderRadius: '8px', border: '1px solid rgba(0,0,0,0.15)',
-                          padding: '8px 10px', fontSize: '13px', fontFamily: 'monospace', outline: 'none',
-                        }}
-                      />
-                      <button
-                        onClick={handleAssignEmployeeId}
-                        disabled={!employeeIdInput.trim() || assigningSaving}
-                        style={{
-                          padding: '8px 14px', borderRadius: '8px', border: 'none',
-                          background: employeeIdInput.trim() ? TEAL : '#ccc', color: '#fff',
-                          cursor: employeeIdInput.trim() ? 'pointer' : 'default',
-                          fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                        }}
-                      >
-                        Update
-                      </button>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div style={{ fontSize: '13px', color: '#888780', marginBottom: '14px' }}>
-                    Assign an employee ID to mark payroll processing as complete.
-                  </div>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <input
-                      value={employeeIdInput}
-                        maxLength={FIELD_LIMITS.employeeId}
-                      onChange={e => { setEmployeeIdInput(e.target.value); setAssignError('') }}
-                      placeholder="e.g. EMP-1042"
-                      style={{
-                        flex: 1, borderRadius: '8px', border: `1px solid ${assignError ? 'rgba(192,57,43,0.5)' : 'rgba(0,0,0,0.15)'}`,
-                        padding: '8px 10px', fontSize: '13px', fontFamily: 'monospace', outline: 'none',
-                      }}
-                      onKeyDown={e => { if (e.key === 'Enter') handleAssignEmployeeId() }}
-                    />
-                    <button
-                      onClick={handleAssignEmployeeId}
-                      disabled={!employeeIdInput.trim() || assigningSaving}
-                      style={{
-                        padding: '8px 14px', borderRadius: '8px', border: 'none',
-                        background: employeeIdInput.trim() && !assigningSaving ? TEAL : '#ccc',
-                        color: '#fff', cursor: employeeIdInput.trim() ? 'pointer' : 'default',
-                        fontSize: '12px', fontWeight: 600, fontFamily: 'inherit',
-                      }}
-                    >
-                      {assigningSaving ? 'Saving…' : 'Assign'}
+            {/* ── Side column ── */}
+            <div className="pr-col">
+              <Card icon={I.pen} title="Policy acknowledgement" labelId="pr-policy"
+                actions={<Pill status={hire.policy_status} />}>
+                {hire.policy_signed
+                  ? <>
+                      <div className="pr-signed">{I.check}Signed</div>
+                      {hire.policy_signed_at && <p className="pr-hint">{day(hire.policy_signed_at)}</p>}
+                    </>
+                  : <p className="hh-muted">Not yet signed.</p>}
+              </Card>
+
+              <Card icon={I.badge} title="Employee ID" labelId="pr-empid"
+                actions={hire.employee_id ? <span className="hh-pill green">Assigned</span> : <span className="hh-pill grey">Not assigned</span>}>
+                {hire.employee_id && (
+                  <>
+                    <div className="pr-empid">{hire.employee_id}</div>
+                    {hire.payroll_completed_at && <p className="pr-hint">Assigned {day(hire.payroll_completed_at)}</p>}
+                    <div className="pr-group">Change the employee ID</div>
+                  </>
+                )}
+                {!hire.employee_id && <p className="pr-hint">Assign an employee ID to mark payroll processing as complete.</p>}
+                <form className="pr-form" onSubmit={e => { e.preventDefault(); assignEmployeeId() }}>
+                  <label className="hh-label" htmlFor="pr-empid-input">{hire.employee_id ? 'New employee ID' : 'Employee ID'}</label>
+                  <div className="pr-form-row">
+                    <input id="pr-empid-input" className="pr-input" value={employeeIdInput} maxLength={FIELD_LIMITS.employeeId}
+                      placeholder="e.g. EMP-1042" autoComplete="off" disabled={assigning}
+                      aria-invalid={assignError ? true : undefined} aria-describedby={assignError ? 'pr-empid-error' : undefined}
+                      onChange={e => { setEmployeeIdInput(e.target.value); setAssignError('') }} />
+                    <button type="submit" className="hh-btn" disabled={!employeeIdInput.trim() || assigning}>
+                      {assigning ? 'Saving…' : hire.employee_id ? 'Update ID' : 'Assign ID'}
                     </button>
                   </div>
-                  {assignError && <div style={{ fontSize: '12px', color: '#C0392B', marginTop: '6px' }}>{assignError}</div>}
-                </>
-              )}
+                  {assignError && <p id="pr-empid-error" className="pr-error" role="alert">{assignError}</p>}
+                </form>
+              </Card>
             </div>
           </div>
-
-        </div>
-      </div>
+        </main>
+      )}
     </div>
   )
 }

@@ -143,10 +143,10 @@ export async function loadReminderView(admin: Admin, p: DailyReminderPayload, ba
           items: ok.map(r => `${hires.get(r.newhire_id)?.name ?? 'A new hire'} (${r.region})`), button: 'Open my requests', link: link('pm_home') })
   }
 
-  // ── Payroll: hires still waiting ──
+  // ── Payroll: hires still waiting, and still ready (a hire flagged since the morning run drops out) ──
   if (s.payroll?.length && of('payroll').length) {
     const { data: waiting } = await admin.from('profiles').select('id, full_name')
-      .in('id', s.payroll).not('entered_payroll_queue_at', 'is', null).is('payroll_completed_at', null)
+      .in('id', s.payroll).not('entered_payroll_queue_at', 'is', null).is('payroll_completed_at', null).eq('status', 'approved')
     if (waiting?.length) {
       blocks.push({
         heading: 'Hires waiting for payroll', lines: [`${plural(waiting.length, 'hire')} waiting to be marked done.`],

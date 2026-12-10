@@ -247,3 +247,73 @@ fieldset.plan-fieldset legend { padding: 0; margin-bottom: 8px; }
 @media (max-width: 560px) {
   .d1-note-actions .form-btn-secondary { width: 100%; }
 }
+
+/* ── PLAN PAGE: back button, result banners and the action bar. Tokens only; the buttons follow
+   the HR page's (44px, 1.5px border, rounded) in the Manager colour ── */
+.plan-back {
+  display: flex; width: fit-content; align-items: center; gap: var(--s2);
+  min-height: 44px; padding: 0 var(--s4) 0 var(--s3); box-sizing: border-box;
+  border-radius: var(--r-pill); border: 1.5px solid var(--color-on-dark-2);
+  background: var(--color-on-dark-faint); color: var(--color-on-dark);
+  font-family: var(--font-sans); font-size: 13px; font-weight: 600; text-decoration: none;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.plan-back svg { width: 16px; height: 16px; flex-shrink: 0; }
+.plan-back-top { margin-bottom: var(--s5); }
+.plan-back:hover { background: var(--color-on-dark); color: var(--portal-accent); }
+.plan-back:focus-visible { outline: 3px solid var(--color-on-dark); outline-offset: 2px; }
+
+.plan-result-slot { display: flex; flex-direction: column; gap: var(--s3); }
+.plan-result-slot:empty { display: none; }
+.plan-result-slot:focus { outline: none; }
+.plan-result {
+  display: flex; gap: var(--s3); align-items: flex-start;
+  padding: var(--s4) var(--s5); border-radius: var(--r-lg); border: 1.5px solid;
+  font-size: 14px; line-height: 1.5;
+}
+.plan-result > svg { width: 20px; height: 20px; flex-shrink: 0; margin-top: 1px; }
+.plan-result p { margin: var(--s1) 0 0; }
+.plan-result ul { margin: var(--s2) 0 0; padding-left: var(--s5); }
+.plan-result a { color: inherit; font-weight: 600; }
+.plan-result a:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; border-radius: 2px; }
+.plan-result-when { font-weight: 600; white-space: nowrap; }
+.plan-result.ok    { background: var(--color-success-faint); border-color: var(--color-success); color: var(--color-text); }
+.plan-result.ok > svg { color: var(--color-success); }
+.plan-result.error { background: var(--color-danger-faint);  border-color: var(--color-danger);  color: var(--color-text); }
+.plan-result.error > svg { color: var(--color-danger); }
+
+.plan-actionbar {
+  display: flex; flex-direction: column; gap: var(--s4);
+  padding: var(--s5) var(--s6); border-radius: var(--r-lg);
+  background: var(--color-surface); border: 1px solid var(--color-border); box-shadow: var(--shadow-sm);
+}
+.plan-actionbar-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
+.plan-actionbar-save { display: flex; align-items: center; gap: var(--s3); margin-left: auto; flex-wrap: wrap; }
+.plan-actionbar .plan-btn {
+  min-height: 44px; padding: 0 var(--s5); box-sizing: border-box; justify-content: center; gap: var(--s2);
+  border-radius: var(--r-md); font-size: 14px; font-weight: 700; white-space: nowrap;
+}
+.plan-actionbar .plan-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+.plan-actionbar .form-btn-secondary.plan-btn {
+  border-color: var(--portal-accent); color: var(--portal-accent); background: var(--color-surface);
+}
+.plan-actionbar .form-btn-secondary.plan-btn:hover:not(:disabled) { background: var(--portal-soft); }
+.plan-actionbar .plan-btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+.plan-spinner {
+  width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
+  border: 2px solid var(--color-on-dark-faint); border-top-color: var(--color-on-dark);
+  animation: planSpin 0.8s linear infinite;
+}
+@keyframes planSpin { to { transform: rotate(360deg); } }
+
+/* Phones: full-width buttons, Submit on top, then Save draft, then Back */
+@media (max-width: 560px) {
+  .plan-actionbar { padding: var(--s4); }
+  .plan-actionbar-row { flex-direction: column-reverse; align-items: stretch; }
+  .plan-actionbar-save { flex-direction: column-reverse; align-items: stretch; margin-left: 0; }
+  .plan-actionbar .plan-btn { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plan-back { transition: none; }
+  .plan-spinner { animation: none; }
+}

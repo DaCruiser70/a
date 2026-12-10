@@ -47,7 +47,7 @@ Tests that already exist are marked **(exists)**: `scripts/test-forms.ts`, `scri
 | `hr` | /hr | All hires, forms (SIN/banking/DOB/personal phone only after an emailed reveal code), documents, audit, equipment, clearance, outbox, reminders | Add hire, send password links, approve / flag forms, approve / reject documents, notes, equipment and stakeholder tasks, vehicle start, reassign manager, change region, release a PM claim, clearance review and tracking, outbox retry / send now / clear dead, pause reminders | Password + emailed code, or Microsoft |
 | `newhire` | /newhire | Only their own forms, documents, status, clearance form when unlocked | Fill the 5 items (+ clearance), upload / replace / delete own documents (not approved ones) | Password only (Microsoft refused; a non-password session is ended) |
 | `stakeholder` | /stakeholder | Only tasks assigned to them, and the hires those tasks are for (minimal fields) | Confirm a task with an optional note, archive, vehicle steps (Rob / Heather / Marley) | Password + code, or Microsoft |
-| `payroll` | /payroll | Only hires in the payroll queue (approved, or once queued) | Approve / flag forms, approve / reject payroll documents, reveal SIN / banking (no code), set employee ID | Password + code, or Microsoft |
+| `payroll` | /payroll | Only hires in the payroll queue (approved, or once queued) | Flag forms and payroll documents (never approve: HR approves), view files (view only, never download), reveal SIN / banking (code emailed to their own address, as HR), set employee ID | Password + code, or Microsoft |
 | `manager` | /manager | Only hires whose plan is assigned to them | Fill and submit the onboarding plan (training, schedule, clearance type, project number and region) | Password + code, or Microsoft |
 | `project_mgmt` | /project-mgmt | Only requests in their region (from their team row) | Claim, fill project details, mark done | Shared regional account + name picker + code, or Microsoft as themselves |
 | `clearance` | /clearance | Only PSPC & RCMP packages sent to review | Move package: start → in process → done, or return to HR with a note; reveal clearance fields with a code | Password + code, or Microsoft |
@@ -152,11 +152,21 @@ OR rule; company-vehicle rule; optional types never count; reject → hire sees 
 review; approved document cannot be replaced (409) or deleted (409); multi types (trade licence,
 safety certification) allow several.
 
-### J6. Payroll — `A` + `E`, P1, seed
-1. Approved hire appears in the payroll queue; a not-approved hire is 404 for payroll.
-2. Payroll flags a form → back to the hire; hire re-saves; HR approves; hire returns to the queue.
-3. Payroll approves / rejects a payroll document; reveals SIN / banking (audited "Payroll revealed").
-4. Payroll sets the employee ID → `payroll_done` to HR once; invalid ID characters → 400.
+### J6. Payroll — `A` **(test-notifications, testPayroll)** + `E`, P1, seed
+1. Approved hire appears in the payroll queue; a not-approved hire is 404 for payroll (page, file, flag).
+2. Payroll flags a form → the hire is emailed once (never the note); the hire stays in payroll's queue
+   shown as sent back; hire re-saves → HR gets "resubmitted" once; payroll approve → 403; HR approves;
+   hire is Ready for payroll again.
+3. Payroll flags a payroll document (approve → 403); HR's activity log says "flagged by Payroll". Reveals SIN / banking only
+   with the code emailed to their own address: no code, a wrong, used or expired code, or another
+   person's code → no value; HR / stakeholder → 403; audited (who and which field, no hire name, code or value).
+4. View only: the TD1 and void cheque open as 60-second inline links, audited "Payroll viewed …" with
+   no file name; `?download=1` (or any query) → 400 with no link; HR's downloads unchanged.
+5. HR approves a hire payroll flagged → one "ready for payroll again" email to payroll (a double click
+   or a repeat sends one; the first-time "ready" email is not resent). The payroll daily reminder lists
+   only ready hires with no employee ID, counted from the latest time they became ready.
+6. Payroll sets the employee ID → `payroll_done` to HR once; invalid ID characters → 400.
+7. The page at 375px: one column, no sideways scroll; Reveal shows a lock; no Download or Approve button.
 
 ### J7. Stakeholder tasks — `A` + `E`, P1, seed + mail
 1. HR ticks equipment items. → tasks created per mapped stakeholder; one `stakeholder_tasks_created`
@@ -334,6 +344,7 @@ get "[TEST → roles]" in the subject and a "Would have gone to" line; codes get
 | vehicle_rob_task, vehicle_heather_task, vehicle_license_review, vehicle_insurance_task, vehicle_complete | Rob / Heather / HR / Marley / HR | each vehicle step | once per step |
 | item_flagged | hire | a form flagged, a document rejected | once per flag / rejected upload |
 | hire_approved | payroll accounts | hire enters payroll queue | once per hire |
+| hire_ready_again | payroll accounts | a queued hire is approved again after leaving Ready (flagged, or back with the hire or HR) | once per return |
 | hire_all_set | hire | same moment | once per hire |
 | payroll_done | HR | employee ID set | once per hire |
 | stakeholder_tasks_created | the stakeholder | HR ticks equipment | once per stakeholder per batch |
@@ -364,7 +375,7 @@ values and assert none appear `U`, P1, mail.
 | What | Rule | Test |
 |---|---|---|
 | Business days | America/Toronto; holidays list in `lib/business-days.ts` (2026–2027 only) | `U` **(exists)**, P1 |
-| Reminder cadences | first / every / max per type (`lib/reminders.ts`); payroll daily after 2 days | `A` **(exists)**, P1 |
+| Reminder cadences | first / every / max per type (`lib/reminders.ts`); payroll daily after 2 days, ready (HR-approved) hires with no employee ID only, counted from the latest time they became ready | `A` **(exists)**, P1 |
 | Reminder send hour | one run per day; same day again queues nothing | `A` **(exists)**, P1 |
 | Login code | 5 min | `A`, P1 |
 | Staff session | 8 h `otp_session` | `A`, P1 |

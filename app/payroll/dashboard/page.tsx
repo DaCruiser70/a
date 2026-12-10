@@ -48,6 +48,8 @@ export default function PayrollDashboard() {
   const { me } = useMe()
   const displayName = me?.name ?? ''
   const [loading, setLoading]       = useState(true)
+  // "A week ago", taken once when the page opens (not on every render)
+  const [weekAgo] = useState(() => new Date(Date.now() - 7 * 86_400_000))
 
   useEffect(() => {
     fetch('/api/payroll/hires')
@@ -59,7 +61,6 @@ export default function PayrollDashboard() {
 
   const awaiting   = hires.filter(h => !h.employee_id)
   const completed  = hires.filter(h => !!h.employee_id)
-  const weekAgo    = new Date(Date.now() - 7 * 86_400_000)
   const thisWeek   = completed.filter(h => h.payroll_completed_at && new Date(h.payroll_completed_at) >= weekAgo)
 
   const statCards = [

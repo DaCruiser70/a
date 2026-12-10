@@ -32,8 +32,10 @@ import { pmHeldInOtherRegion, pmRequestInRegion, pmRequestsInRegion, syncPmReque
 import { pmGreetingName, pmRegionWarnings } from '../lib/pm'
 import { EMPTY_PLAN, PlanPutSchema, fieldErrors } from '../lib/manager-plan'
 import { DayOneNoteSchema } from '../lib/day-one'
+import { encrypt } from '../lib/encrypt'
 import { mailConfig, mailerCanDeliver, planNotice, graphMessage, sendNotice, type NoticeHooks, type NoticeMessage, type NoticeResult } from '../lib/mailer'
-import { noticeEmail } from '../lib/email-templates'
+import { noticeEmail, revealCodeEmail } from '../lib/email-templates'
+import { hashRevealCode } from '../lib/reveal-server'
 import { GET as cronGET } from '../app/api/cron/dispatch-notifications/route'
 import { GET as cleanupGET } from '../app/api/cron/cleanup-notifications/route'
 import { createClient } from '@supabase/supabase-js'
@@ -282,6 +284,7 @@ async function main() {
   await testPhase4()
   await testPhase5()
   await testPhase6()
+  await testPayroll()
   await testCleanup()
 }
 
@@ -1196,6 +1199,320 @@ async function testPhase6() {
     if (managerRow) await admin.from('managers').delete().eq('id', managerRow)
     await admin.storage.from('newhire-documents').remove([legacy])
     // The deletion's audit entry lives under the temporary HR user and went with it
+  }
+}
+
+// ── Payroll: view only, flag only ──
+// A temporary, fully approved hire in the payroll queue, with real encrypted values and real files.
+// Payroll can view a document and the void cheque (a 60-second inline link, audited, no file name),
+// can never get a download link, can reveal (one audited click), can flag (the hire is emailed once),
+// cannot approve, and assigns the employee ID. After the hire fixes a flagged form, only HR approves
+// it, and the hire is back to Ready for payroll. HR's file links (and download) are unchanged.
+async function testPayroll() {
+  const base = (process.env.TEST_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+  try { await fetch(`${base}/login`, { signal: AbortSignal.timeout(5000) }) } catch {
+    console.log('INFO  the app is not running: payroll route checks skipped (start it and run again)')
+    return
+  }
+  const ref = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).hostname.split('.')[0]
+  const local: string[] = []
+  const stored: [string, string][] = []
+  async function account(roles: string[], label: string, fullName: string, otp: boolean) {
+    const email = `selftest-pay-${label}-${runId}@example.com`
+    const password = randomBytes(24).toString('base64url')
+    const { data: u, error } = await admin.auth.admin.createUser({
+      email, password, email_confirm: true, app_metadata: { role: roles[0], roles }, user_metadata: { full_name: fullName },
+    })
+    if (error || !u.user) throw new Error('could not create a test account')
+    local.push(u.user.id)
+    await admin.from('profiles').update({ role: roles[0] as 'hr', roles: roles as 'hr'[], full_name: fullName }).eq('id', u.user.id)
+    const anon = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } })
+    const { data: signedIn } = await anon.auth.signInWithPassword({ email, password })
+    if (!signedIn.session) throw new Error('could not sign in a test account')
+    const value = 'base64-' + Buffer.from(JSON.stringify(signedIn.session)).toString('base64url')
+    const chunks = value.match(/.{1,3180}/g) ?? []
+    const cookie = [
+      ...(chunks.length === 1 ? [`sb-${ref}-auth-token=${chunks[0]}`] : chunks.map((c, i) => `sb-${ref}-auth-token.${i}=${c}`)),
+      ...(otp ? [`${OTP_SESSION_COOKIE}=${await signOtpSession(u.user.id)}`] : []),
+    ].join('; ')
+    return { id: u.user.id, cookie }
+  }
+  const call = (path: string, cookie?: string, method = 'GET', body?: unknown) => fetch(`${base}${path}`, {
+    method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  // A signed link's token: how long it lives, and whether it is an attachment (download) link
+  const tokenLife = (url: string) => {
+    try {
+      const token = new URL(url).searchParams.get('token') ?? ''
+      const p = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as { iat: number; exp: number }
+      return p.exp - p.iat
+    } catch { return -1 }
+  }
+  const disposition = async (url: string) => (await fetch(url)).headers.get('content-disposition') ?? ''
+
+  try {
+    const hire  = await account(['newhire'], 'hire', `Selftest Payhire ${runId}`, false)
+    const other = await account(['newhire'], 'other', `Selftest Payother ${runId}`, false)
+    const pay   = await account(['payroll'], 'payroll', `Selftest Payperson ${runId}`, true)
+    const hr    = await account(['hr'], 'hr', `Selftest Payhr ${runId}`, true)
+    const stake = await account(['stakeholder'], 'st', `Selftest Paystake ${runId}`, true)
+    const H = hire.id
+    const now = new Date().toISOString()
+    const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString()
+    const uuid = () => [8, 4, 4, 4, 12].map(n => randomBytes(n / 2).toString('hex')).join('-')
+
+    // Files: the TD1 Federal and the void cheque
+    const pdf = () => new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a])], { type: 'application/pdf' })
+    const td1Path = `${H}/td1_federal/${uuid()}.pdf`
+    const chequePath = `${H}/void-cheque-${uuid()}.pdf`
+    let uploadFailures = 0
+    for (const [bucket, path] of [['newhire-documents', td1Path], ['void-cheques', chequePath]] as const) {
+      const { error } = await admin.storage.from(bucket).upload(path, pdf(), { contentType: 'application/pdf' })
+      if (error) uploadFailures++; else stored.push([bucket, path])
+    }
+
+    // Every item approved by HR, and the hire in the payroll queue
+    const sinDigits = testSin()
+    const seeds: [string, Record<string, unknown>][] = [
+      ['personal_info', { user_id: H, first_name: 'Selftest', last_name: 'Payhire', date_of_birth: '1990-01-01', phone: '4165550100', personal_email: `selftest-pay-personal-${runId}@example.com`,
+        street: '1 Test St', city: 'Toronto', province: 'ON', postal_code: 'M5V 1A1', emergency_name: 'Test Contact', emergency_relationship: 'Friend', emergency_phone: '4165550101', form_status: 'approved', submitted_at: now }],
+      ['banking_info', { user_id: H, bank_name: 'TD', account_type: 'Chequing', institution_number_enc: encrypt('004'), transit_number_enc: encrypt('12345'), account_number_enc: encrypt('1234567'),
+        void_cheque_path: chequePath, form_status: 'approved', submitted_at: now }],
+      ['sin_info', { user_id: H, sin_enc: encrypt(sinDigits), form_status: 'approved', submitted_at: now }],
+      ['policy_acknowledgements', { user_id: H, signature: 'Selftest', agreed_at: now, form_status: 'approved', submitted_at: now }],
+      ['newhire_documents', { user_id: H, document_type: 'td1_federal', document_label: 'TD1 Federal Tax Form', file_path: td1Path, file_name: `selftest-secret-${runId}.pdf`, form_status: 'approved' }],
+      ['newhire_documents', { user_id: H, document_type: 'td1_provincial', document_label: 'TD1 Provincial Tax Form', file_path: `${H}/td1_provincial/${uuid()}.pdf`, file_name: 'selftest.pdf', form_status: 'approved' }],
+      ['newhire_documents', { user_id: H, document_type: 'alternative_id', document_label: 'Alternative ID', file_path: `${H}/alternative_id/${uuid()}.pdf`, file_name: 'selftest.pdf', form_status: 'approved' }],
+    ]
+    const seedFailures: string[] = []
+    for (const [table, row] of seeds) {
+      const { error } = await admin.from(table as 'hr_notes').insert(row as never)
+      if (error) seedFailures.push(`${table} (${error.code})`)
+    }
+    await admin.from('profiles').update({ status: 'approved', entered_payroll_queue_at: tenDaysAgo, start_date: '2027-01-11', region: 'Ontario' }).eq('id', H)
+    check(`payroll setup: an approved hire in the payroll queue, with files${seedFailures.length || uploadFailures ? ` (failed: ${[...seedFailures, ...(uploadFailures ? ['uploads'] : [])].join(', ')})` : ''}`,
+      seedFailures.length === 0 && uploadFailures === 0)
+    const docId = async (type: string) => (await admin.from('newhire_documents').select('id').eq('user_id', H).eq('document_type', type).single()).data!.id as string
+    const TD1 = await docId('td1_federal')
+    const TD1P = await docId('td1_provincial')
+    const ALT = await docId('alternative_id')
+    const payrollAudits = async () => ((await admin.from('audit_log').select('message').eq('user_id', H).eq('performed_by', pay.id)).data ?? []).map(a => a.message)
+
+    // ── The page data ──
+    const detailRes = await call(`/api/payroll/hires/${H}`, pay.cookie)
+    const detail = detailRes.ok ? (await detailRes.json()).detail : null
+    check('payroll: the hire page loads, Ready for payroll, with region and every item status', !!detail && detail.status === 'approved'
+      && detail.region === 'Ontario' && detail.documents_status === 'approved' && detail.policy_status === 'approved')
+    check('payroll: only the tax and deposit documents are listed (never the ID)', !!detail
+      && (detail.documents as { id: string }[]).map(d => d.id).sort().join() === [TD1, TD1P].sort().join() && !JSON.stringify(detail).includes(ALT))
+
+    // ── View only ──
+    const view = await call(`/api/payroll/hires/${H}/documents/${TD1}/view`, pay.cookie)
+    const viewUrl = view.ok ? (await view.json()).url as string : ''
+    check('payroll: can view a document (a 60-second link that opens in the browser, not an attachment)', view.status === 200
+      && !!viewUrl && tokenLife(viewUrl) === 60 && !/[?&]download=/.test(viewUrl) && !/attachment/i.test(await disposition(viewUrl)))
+    const cheque = await call(`/api/payroll/hires/${H}/void-cheque`, pay.cookie)
+    const chequeUrl = cheque.ok ? (await cheque.json()).url as string : ''
+    check('payroll: can view the void cheque (a 60-second link that opens in the browser, not an attachment)', cheque.status === 200
+      && !!chequeUrl && tokenLife(chequeUrl) === 60 && !/[?&]download=/.test(chequeUrl) && !/attachment/i.test(await disposition(chequeUrl)))
+    const viewed = (await payrollAudits()).filter(m => m.includes('viewed'))
+    check('payroll: each view is audited (who and which file), with no file name or personal data', viewed.length === 2
+      && viewed.includes('<strong>Payroll</strong> viewed TD1 Federal Tax Form') && viewed.includes('<strong>Payroll</strong> viewed the void cheque')
+      && !viewed.some(m => m.includes('selftest-secret') || m.includes('@') || m.includes('Payhire')))
+
+    const before = (await payrollAudits()).length
+    const asks = [
+      await call(`/api/payroll/hires/${H}/documents/${TD1}/view?download=1`, pay.cookie),
+      await call(`/api/payroll/hires/${H}/void-cheque?download=1`, pay.cookie),
+      await call(`/api/payroll/hires/${H}/void-cheque?download=true`, pay.cookie),
+      await call(`/api/payroll/hires/${H}/documents/${TD1}/view?filename=x`, pay.cookie),
+    ]
+    const askBodies = await Promise.all(asks.map(r => r.text()))
+    check('payroll: a download link is never issued (every ?download or other query is refused, no link returned)',
+      asks.every(r => r.status === 400) && askBodies.every(b => !b.includes('http') && !b.includes('token')))
+    check('payroll: a refused download is not audited as a view or a download', (await payrollAudits()).length === before
+      && !(await payrollAudits()).some(m => m.includes('downloaded')))
+
+    // HR's file access is unchanged: view and download both still work
+    const hrDl = await call(`/api/hr/hires/${H}/documents/${TD1}/view?download=1`, hr.cookie)
+    const hrDlUrl = hrDl.ok ? (await hrDl.json()).url as string : ''
+    const hrChequeDl = await call(`/api/hr/hires/${H}/void-cheque?download=1`, hr.cookie)
+    const hrChequeUrl = hrChequeDl.ok ? (await hrChequeDl.json()).url as string : ''
+    check('HR: document and void cheque downloads are unchanged (attachment links)', hrDl.status === 200 && /attachment/i.test(await disposition(hrDlUrl))
+      && hrChequeDl.status === 200 && /attachment/i.test(await disposition(hrChequeUrl)))
+    // Clearance and Marley: their routes and the shared link helpers are untouched (their own suites cover them live)
+    check('clearance and Marley: their file routes still offer view and download', [
+      'app/api/clearance/hires/[id]/id-document/[docId]/route.ts', 'app/api/stakeholder/vehicle/[hireId]/license/route.ts',
+    ].every(f => /getDocumentSignedUrl\(admin, hireId, (docId|doc\.id), \{ download \}\)/.test(readFileSync(f, 'utf8')))
+      && /options\.download/.test(readFileSync('lib/document-view.ts', 'utf8')) && /options\.download/.test(readFileSync('lib/void-cheque.ts', 'utf8')))
+
+    // ── Other roles are refused on every payroll route ──
+    const refusals: [string, number, number][] = [
+      ['no session: hire page',   401, (await call(`/api/payroll/hires/${H}`)).status],
+      ['no session: void cheque', 401, (await call(`/api/payroll/hires/${H}/void-cheque`)).status],
+      ['HR: hire page',           403, (await call(`/api/payroll/hires/${H}`, hr.cookie)).status],
+      ['HR: document view',       403, (await call(`/api/payroll/hires/${H}/documents/${TD1}/view`, hr.cookie)).status],
+      ['stakeholder: void cheque', 403, (await call(`/api/payroll/hires/${H}/void-cheque`, stake.cookie)).status],
+      ['stakeholder: reveal code', 403, (await call(`/api/payroll/hires/${H}/reveal/request`, stake.cookie, 'POST', { group: 'sin' })).status],
+      ['HR: flag',                403, (await call(`/api/payroll/hires/${H}/status`, hr.cookie, 'PATCH', { formId: 'sin', status: 'flagged', reason: 'Selftest' })).status],
+      // A new hire has no staff one-time-code session, so the middleware refuses every /api/payroll
+      // call with 401 before the route runs (middleware.ts, OTP_API_PREFIXES)
+      ['the hire: employee ID',   401, (await call(`/api/payroll/hires/${H}/employee-id`, hire.cookie, 'POST', { employeeId: 'SELFTEST-X' })).status],
+    ]
+    const wrong = refusals.filter(([, want, got]) => want !== got).map(([what, want, got]) => `${what}: ${got}, expected ${want}`)
+    check(`payroll routes: no session and the hire → 401, HR and stakeholder → 403${wrong.length ? ` (${wrong.join('; ')})` : ''}`, wrong.length === 0)
+    // A hire not in the payroll queue is not found, including for a flag
+    check('payroll: a hire not in the payroll queue → 404 (page, file and flag)',
+      (await call(`/api/payroll/hires/${other.id}`, pay.cookie)).status === 404
+      && (await call(`/api/payroll/hires/${other.id}/void-cheque`, pay.cookie)).status === 404
+      && (await call(`/api/payroll/hires/${other.id}/documents`, pay.cookie, 'PATCH', { documentId: TD1, action: 'reject', reason: 'Selftest reason' })).status === 404)
+
+    // ── Reveal: only with the 6-digit code emailed to the payroll user (HR's code system) ──
+    const VERIFY = `/api/payroll/hires/${H}/reveal/verify`
+    const REQUEST = `/api/payroll/hires/${H}/reveal/request`
+    const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '')
+    // A code as the request route would store it: only its HMAC, bound to the user, the hire and the field
+    const issue = async (userId: string, group: 'sin' | 'banking', code: string) => (await admin.rpc('issue_reveal_code', {
+      p_hr_user_id: userId, p_hire_id: H, p_group: group, p_code_hash: await hashRevealCode(userId, H, group, code), p_ttl_seconds: 300,
+    })).data === true
+    const oneClick = await call(`/api/payroll/hires/${H}/reveal`, pay.cookie, 'POST', { group: 'sin' })
+    const noCode = await call(VERIFY, pay.cookie, 'POST', { group: 'sin' })
+    check('payroll reveal: no code, no value (the old one-click reveal is gone)', [404, 405].includes(oneClick.status)
+      && !(await oneClick.text()).includes(sinDigits) && noCode.status === 400 && !(await noCode.text()).includes(sinDigits))
+    const asked = await call(REQUEST, pay.cookie, 'POST', { group: 'sin' })
+    check('payroll reveal: asking for a code answers (sent, or unavailable without email in console mode), never with a value',
+      [200, 502, 503].includes(asked.status) && !(await asked.text()).includes(sinDigits))
+    check('payroll reveal: only the SIN and the banking numbers, strict body',
+      (await call(REQUEST, pay.cookie, 'POST', { group: 'personal' })).status === 400
+      && (await call(REQUEST, pay.cookie, 'POST', { group: 'sin', hireId: H })).status === 400
+      && (await call(VERIFY, pay.cookie, 'POST', { group: 'personal', code: '123456' })).status === 400
+      && (await call(VERIFY, pay.cookie, 'POST', { group: 'sin', code: '12345' })).status === 400)
+    if (!(await issue(pay.id, 'sin', '123456'))) {
+      check('payroll reveal: a code can be issued for payroll', false)
+    } else {
+      const wrongCode = await call(VERIFY, pay.cookie, 'POST', { group: 'sin', code: '000000' })
+      check('payroll reveal: a wrong code is refused, no value', wrongCode.status === 400 && !(await wrongCode.text()).includes(sinDigits))
+      check('payroll reveal: another role is refused even with the code (HR, stakeholder → 403)',
+        (await call(VERIFY, hr.cookie, 'POST', { group: 'sin', code: '123456' })).status === 403
+        && (await call(VERIFY, stake.cookie, 'POST', { group: 'sin', code: '123456' })).status === 403)
+      const good = await call(VERIFY, pay.cookie, 'POST', { group: 'sin', code: '123456' })
+      const goodValues = good.ok ? (await good.json()).values : null
+      check('payroll reveal: the right code reveals the SIN', good.status === 200 && digits(goodValues?.sin) === sinDigits
+        && good.headers.get('cache-control') === 'no-store')
+      const reused = await call(VERIFY, pay.cookie, 'POST', { group: 'sin', code: '123456' })
+      check('payroll reveal: a used code is refused (single use)', reused.status === 400 && !(await reused.text()).includes(sinDigits))
+      await issue(pay.id, 'sin', '222222')
+      await admin.from('reveal_codes').update({ expires_at: new Date(Date.now() - 60_000).toISOString() } as never)
+        .eq('hr_user_id', pay.id).eq('hire_id', H).eq('grp', 'sin').eq('used', false)
+      const expired = await call(VERIFY, pay.cookie, 'POST', { group: 'sin', code: '222222' })
+      check('payroll reveal: an expired code is refused', expired.status === 400 && !(await expired.text()).includes(sinDigits))
+      await issue(hr.id, 'sin', '333333')
+      check('payroll reveal: a code issued to someone else never works for payroll', (await call(VERIFY, pay.cookie, 'POST', { group: 'sin', code: '333333' })).status === 400)
+      await issue(pay.id, 'sin', '555555')
+      check('payroll reveal: a SIN code does not open the banking numbers', (await call(VERIFY, pay.cookie, 'POST', { group: 'banking', code: '555555' })).status === 400)
+      await issue(pay.id, 'banking', '444444')
+      const bank = await call(VERIFY, pay.cookie, 'POST', { group: 'banking', code: '444444' })
+      check('payroll reveal: the banking numbers with their own code', bank.status === 200 && (await bank.json()).values?.account_number === '1234567')
+      const revealAudits = (await payrollAudits()).filter(m => m.includes('reveal'))
+      check('payroll reveal: audited (who and which field), never the hire\'s name, a code or a value',
+        revealAudits.some(m => m.includes('revealed the SIN of this hire')) && revealAudits.some(m => m.includes('revealed the banking numbers of this hire'))
+        && revealAudits.some(m => m.includes('entered a wrong reveal code for the SIN')) && revealAudits.some(m => m.includes('tried an expired or used reveal code'))
+        && !revealAudits.some(m => m.includes('Payhire') || m.includes(sinDigits) || m.includes('1234567') || /\b(123456|222222|333333|444444|555555)\b/.test(m)))
+    }
+    const mail = JSON.stringify(revealCodeEmail('987654', 300, 'Social Insurance Number'))
+    check('payroll reveal: the code email carries the code and the kind of record only (no hire, no value)',
+      mail.includes('987654') && mail.includes('Social Insurance Number') && !mail.includes('Payhire') && !mail.includes(sinDigits)
+      && /issueRevealCode\(admin, user\.id, user\.email, id, group\)/.test(readFileSync('app/api/payroll/hires/[id]/reveal/request/route.ts', 'utf8')))
+
+    // ── The payroll daily reminder: ready (HR-approved) hires with no employee ID only ──
+    const inReminder = async () => (await loadSnapshot(admin, { hireIds: [H] })).payroll.find(p => p.hireId === H) ?? null
+    const payrollView = async () => loadReminderView(admin, DailyReminderPayloadSchema.parse({
+      date: torontoDate(new Date()), person: 'a'.repeat(32), to: [{ kind: 'payroll', id: pay.id }], sections: { payroll: [H] }, refs: [],
+    }), base)
+    const listedAtFirst = await inReminder()
+    check('payroll reminder: a ready hire is listed, counted from when it entered the queue', listedAtFirst?.at === torontoDate(tenDaysAgo)
+      && JSON.stringify(await payrollView()).includes('Selftest Payhire'))
+
+    // ── Approve is refused (forms and documents), nothing changes ──
+    const sinStatus = async () => (await admin.from('sin_info').select('form_status').eq('user_id', H).single()).data?.form_status
+    const docStatus = async (id: string) => (await admin.from('newhire_documents').select('form_status').eq('id', id).single()).data?.form_status
+    await admin.from('sin_info').update({ form_status: 'review' }).eq('user_id', H)
+    const ap1 = await call(`/api/payroll/hires/${H}/status`, pay.cookie, 'PATCH', { formId: 'sin', status: 'approved' })
+    const ap2 = await call(`/api/payroll/hires/${H}/status`, pay.cookie, 'PATCH', { formId: 'sin', status: 'review' })
+    check('payroll: approving a form is refused (403), nothing changed', ap1.status === 403 && ap2.status === 403 && await sinStatus() === 'review')
+    await admin.from('sin_info').update({ form_status: 'approved' }).eq('user_id', H)
+    await admin.from('newhire_documents').update({ form_status: 'review' }).eq('id', TD1P)
+    const ap3 = await call(`/api/payroll/hires/${H}/documents`, pay.cookie, 'PATCH', { documentId: TD1P, action: 'approve' })
+    check('payroll: approving a document is refused (403), nothing changed', ap3.status === 403 && await docStatus(TD1P) === 'review')
+    await admin.from('newhire_documents').update({ form_status: 'approved' }).eq('id', TD1P)
+
+    // ── Flag → the hire fixes it → only HR approves → back to Ready for payroll ──
+    const reason = `Selftest payroll reason ${runId}`
+    const f1 = await call(`/api/payroll/hires/${H}/status`, pay.cookie, 'PATCH', { formId: 'sin', status: 'flagged', reason })
+    const f2 = await call(`/api/payroll/hires/${H}/status`, pay.cookie, 'PATCH', { formId: 'sin', status: 'flagged', reason })
+    const flagged = await outboxFor(H, 'item_flagged')
+    check('payroll: flagging a form works, and the hire is emailed once (never the reason)', f1.status === 200 && f2.status === 200
+      && await sinStatus() === 'flagged' && flagged.length === 1 && (flagged[0].payload as { section?: string }).section === 'sin'
+      && !JSON.stringify(flagged).includes('Selftest payroll reason'))
+    const whileFlagged = await call(`/api/payroll/hires/${H}`, pay.cookie)
+    check('payroll: the flagged hire stays in payroll\'s queue, shown as sent back', whileFlagged.ok && (await whileFlagged.json()).detail.status === 'flagged')
+    const source = await (await call('/api/newhire/flag-sources', hire.cookie)).json()
+    check('the hire sees the SIN was flagged by Payroll', source?.sources?.sin === 'Payroll')
+    check('payroll reminder: a flagged hire is not listed (and drops out of a reminder already queued)',
+      (await inReminder()) === null && !JSON.stringify(await payrollView()).includes('Selftest Payhire'))
+
+    const resubmit = await call('/api/forms/sin', hire.cookie, 'POST', { sin: sinDigits })
+    const resubmitted = await outboxFor(H, 'form_resubmitted')
+    check('the hire resubmits: back in review, and HR gets the "resubmitted" email once', resubmit.status === 200 && await sinStatus() === 'review'
+      && resubmitted.length === 1 && JSON.stringify(resubmitted[0].audience) === '["hr"]')
+    const payApprove = await call(`/api/payroll/hires/${H}/status`, pay.cookie, 'PATCH', { formId: 'sin', status: 'approved' })
+    check('after the resubmission payroll still cannot approve', payApprove.status === 403 && await sinStatus() === 'review')
+    check('payroll reminder: still not listed while it is back with HR', (await inReminder()) === null)
+    // HR approves, double-clicked
+    const [hrApprove, hrApprove2] = await Promise.all([
+      call(`/api/hr/hires/${H}/status`, hr.cookie, 'PATCH', { formId: 'sin', status: 'approved' }),
+      call(`/api/hr/hires/${H}/status`, hr.cookie, 'PATCH', { formId: 'sin', status: 'approved' }),
+    ])
+    const back = await call(`/api/payroll/hires/${H}`, pay.cookie)
+    check('HR approves it, and the hire is back to Ready for payroll', hrApprove.status === 200 && hrApprove2.status === 200
+      && await sinStatus() === 'approved' && back.ok && (await back.json()).detail.status === 'approved')
+
+    // Payroll is told once per return: "ready for payroll again" (link only)
+    const again = await outboxFor(H, 'hire_ready_again')
+    check('payroll is emailed "ready for payroll again" once (a double click sends one)', again.length === 1
+      && JSON.stringify(again[0].audience) === '["payroll"]' && JSON.stringify(again[0].payload) === '{}')
+    await call(`/api/hr/hires/${H}/status`, hr.cookie, 'PATCH', { formId: 'sin', status: 'approved' })
+    check('approving again while it is already ready sends nothing more', (await outboxFor(H, 'hire_ready_again')).length === 1)
+    check('the first-time "ready for payroll" email is not sent again on a return', (await outboxFor(H, 'hire_approved')).length === 0)
+    const [againMsg] = await capture([again[0].id])
+    check('the "ready again" email: payroll recipients, a link to the payroll queue, no form content or reason',
+      !!againMsg && againMsg.subject.startsWith('Ready for payroll again') && againMsg.recipients.length > 0
+      && againMsg.text.includes('/payroll') && !againMsg.text.includes('Selftest payroll reason') && !againMsg.text.includes(sinDigits)
+      && !againMsg.html.includes('Selftest payroll reason'))
+    const listedAgain = await inReminder()
+    check('payroll reminder: listed again once ready, counted from the return (not the first entry)',
+      listedAgain?.at === torontoDate(new Date()) && JSON.stringify(await payrollView()).includes('Selftest Payhire'))
+
+    // Flag a document: the hire is emailed once
+    const fd = await call(`/api/payroll/hires/${H}/documents`, pay.cookie, 'PATCH', { documentId: TD1P, action: 'reject', reason })
+    const docFlags = (await outboxFor(H, 'item_flagged')).filter(r => (r.payload as { section?: string }).section === 'documents')
+    check('payroll: flagging a document works, and the hire is emailed once', fd.status === 200 && await docStatus(TD1P) === 'rejected' && docFlags.length === 1)
+    const docAudit = (await payrollAudits()).filter(m => m.includes('TD1 Provincial'))
+    check('HR\'s activity log says the document was "flagged by Payroll" (never "rejected")', docAudit.length === 1
+      && docAudit[0].startsWith('TD1 Provincial Tax Form was <strong>flagged by Payroll</strong>') && !docAudit[0].includes('rejected'))
+    check('payroll reminder: a hire with a flagged document is not listed', (await inReminder()) === null)
+    check('payroll: an unknown field or a missing reason is refused', (await call(`/api/payroll/hires/${H}/documents`, pay.cookie, 'PATCH', { documentId: TD1P, action: 'reject' })).status === 400
+      && (await call(`/api/payroll/hires/${H}/status`, pay.cookie, 'PATCH', { formId: 'sin', status: 'flagged', reason, extra: 1 })).status === 400)
+
+    // ── Employee ID ──
+    const emp = await call(`/api/payroll/hires/${H}/employee-id`, pay.cookie, 'POST', { employeeId: `SELFTEST-${runId}` })
+    const { data: prof } = await admin.from('profiles').select('employee_id, payroll_completed_at').eq('id', H).single()
+    check('payroll: assigns the employee ID, and HR is told once', emp.status === 200 && prof?.employee_id === `SELFTEST-${runId}`
+      && !!prof?.payroll_completed_at && (await outboxFor(H, 'payroll_done')).length === 1)
+  } finally {
+    for (const [bucket, path] of stored) await admin.storage.from(bucket).remove([path])
+    for (const id of local) await admin.auth.admin.deleteUser(id)
   }
 }
 
